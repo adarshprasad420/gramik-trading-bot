@@ -156,5 +156,5 @@ def test_model_call_is_retried_once_before_rules(monkeypatch):
     monkeypatch.setattr("app.intelligence.reader._read_with_model", flaky)
     result = read_turn("urea 5 bag chahiye")
     assert len(calls) == 2
-    assert waits == [3]
+    assert waits == [2.0]  # the server asked for 3 s; replies wait at most 2 s
     assert result.extraction.intent == "buy"

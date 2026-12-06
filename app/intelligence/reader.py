@@ -148,10 +148,11 @@ def read_turn(text: str, context: str | None = None, history: str | None = None)
                 return _keep_script(_read_with_model(text, context, history), text)
             except Exception as exc:
                 logger.warning("LLM read failed (attempt %s): %s", attempt + 1, exc)
+                if "per day" in str(exc):
+                    break  # the daily quota is gone; retrying cannot help
                 if attempt == 0:
-                    # Free plans cap tokens per minute. Wait as long as the server asks, up to
-                    # 15 s: a slow right answer beats a fast rules guess.
-                    time.sleep(min(getattr(exc, "wait", 1.0), 15.0))
+                    # A short pause for a per-minute limit, then rules. Replies stay fast.
+                    time.sleep(min(getattr(exc, "wait", 1.0), 2.0))
         logger.warning("LLM unavailable; using rules")
     return _read_with_rules(text)
 

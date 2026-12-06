@@ -97,5 +97,5 @@ def test_history_carries_the_offer_list(session):
 
     buyer = _buyer()
     handle_message(session, buyer, "DAP 100 bag chahiye lucknow")
-    assert HISTORY_TURNS >= 10
+    assert HISTORY_TURNS == 5
     assert "3) Deepak Verma" in _history(session, buyer.phone)

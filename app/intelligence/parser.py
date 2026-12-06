@@ -285,6 +285,8 @@ def _find_sender_name(text: str) -> str | None:
 def _extract_items(text: str, intent: str) -> list[ExtractedItem]:
     hits = _collapse_adjacent(_find_alias_hits(text, PRODUCT_ALIASES))
     if not hits:
+        hits = _typo_product_hits(text)
+    if not hits:
         item = _parse_clause(text, None, intent)
         if item.has_commercial_value():
             return [item]
@@ -299,6 +301,17 @@ def _extract_items(text: str, intent: str) -> list[ExtractedItem]:
         item.product = product
         items.append(item)
     return items
+
+
+def _typo_product_hits(text: str) -> list[tuple[int, int, str]]:
+    """One wrong letter in a product name: "ures" is urea, "potsh" is potash."""
+    for match in re.finditer(r"[a-z]{4,}", text.casefold()):
+        word = match.group()
+        for alias, canonical in PRODUCT_ALIASES:
+            name = alias.casefold()
+            if len(name) >= 4 and name[0] == word[0] and _levenshtein(word, name) == 1:
+                return [(match.start(), match.end(), canonical)]
+    return []
 
 
 def _collapse_adjacent(hits: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
@@ -373,15 +386,14 @@ def _parse_clause(clause: str, product: str | None, intent: str) -> ExtractedIte
     if unknown:
         _assign_unknowns(item, unknown, intent)
 
-    if (
-        item.quantity is None
-        and intent == "buy"
-        and re.search(r"\b(?:bag|bags|bori|boriyan)\b", clause, re.IGNORECASE)
-    ):
+    if item.quantity is None and intent == "buy":
+        # "DAP 3 chahiye": a bare number in a buy is the quantity. Unit stays empty unless
+        # bags are named; chat then counts fertiliser in bags.
         bare = _BARE_NUMBER_RE.search(working)
         if bare is not None:
             item.quantity = Decimal(bare.group(1))
-            item.quantity_unit = "bag"
+            bagged = re.search(r"\b(?:bag|bags|bori|boriyan)\b", clause, re.IGNORECASE)
+            item.quantity_unit = "bag" if bagged else None
     if item.price is None:
         bare = _BARE_NUMBER_RE.search(working)
         if bare is not None and intent in {"new_listing", "update_listing"}:

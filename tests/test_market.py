@@ -259,6 +259,6 @@ def test_empty_cluster_names_the_nearest_and_unknown_product_has_nobody(session)
     assert "Hardoi" in reply
     assert "Lucknow" in reply
     nowhere = handle_message(session, buyer, "nahi")
-    assert "publish nahi" in nowhere
+    assert "order cancel" in nowhere
     missing = handle_message(session, buyer, "Paddy seed 10 bag chahiye")
     assert "nahi" in missing.casefold() or "नहीं" in missing

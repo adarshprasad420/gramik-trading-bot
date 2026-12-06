@@ -2,9 +2,9 @@
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.constants import (
@@ -130,6 +130,21 @@ def handle_message(session: Session, speaker: Speaker, text: str) -> str:
 
     if named is not None and _asks_stock(cleaned):
         return _vendor_stock(session, speaker, cleaned, named)
+    if (pending is None or pending.processing_status != "awaiting_confirmation") and (
+        _normalise_answer(cleaned) == "yes"
+    ):
+        reply = _phrase("nothing_open", read.extraction.language)
+        return _record(
+            session,
+            speaker,
+            cleaned,
+            "unknown",
+            read.extraction.language,
+            "completed",
+            "not_required",
+            reply,
+            None,
+        )
     if pending is not None and pending.processing_status == "needs_input":
         if _answers_open_slot(pending.extracted_data or {}, read, cleaned):
             return _continue_slot(session, speaker, pending, cleaned, read)
@@ -215,7 +230,7 @@ def _advance_listing(session, speaker, text, draft, intent, language) -> str:
         if slot is not None:
             draft["slot"] = slot
             draft["assumptions"] = assumptions
-            reply = _phrase(f"ask_{slot}", language)
+            reply = _phrase(_slot_phrase(slot), language)
             return _record(
                 session, speaker, text, intent, language, "needs_input", "pending", reply, draft
             )
@@ -341,7 +356,7 @@ def _continue_slot(session, speaker, pending: Message, text: str, read=None) -> 
             or (slot == "quantity" and found.quantity is None)
             or (slot == "price" and found.price is None)
         ):
-            reply = _phrase(f"ask_{slot}", language)
+            reply = _phrase(_slot_phrase(slot), language)
             return _record(
                 session, speaker, text, intent, language, "needs_input", "pending", reply, draft
             )
@@ -361,6 +376,9 @@ def _continue_slot(session, speaker, pending: Message, text: str, read=None) -> 
 def _apply_pending(session, speaker, pending: Message, option_index: int | None = None) -> str:
     draft = pending.extracted_data or {}
     language = draft.get("language", "hinglish")
+    if not _claim(session, pending):
+        # Another "haan" for the same offer got here first. Never confirm twice.
+        return _phrase("already_done", language)
     try:
         if draft.get("kind") == "deal":
             orders = draft.get("orders") or [draft]
@@ -470,6 +488,8 @@ def _continue_buy(session, speaker, pending: Message, text: str, draft: dict, re
     if desired is not None and desired != current:
         for item in draft["items"]:
             item["location"] = desired
+        # "120 kg chahiye, lucknow me": the quantity in the same line counts too.
+        _fill_buy_quantities(draft, text, read.extraction)
         _close(pending, "completed", "not_required", "")
         if all(item.get("quantity") for item in draft["items"] if item.get("product")):
             return _offer_saved_items(session, speaker, text, draft["items"], language)
@@ -645,7 +665,9 @@ def _buy_need_question(draft: dict) -> str:
     ]
     if not waiting:
         waiting = [item for item in draft.get("items", []) if item.get("product")]
-    names = " aur ".join(item["product"] for item in waiting) or "Saman"
+    if not waiting:
+        return _phrase("ask_product_plain", draft.get("language", "hinglish"))
+    names = " aur ".join(item["product"] for item in waiting)
     place = next(
         (item.get("location") for item in draft.get("items", []) if item.get("location")),
         "",
@@ -667,14 +689,12 @@ def _deal_from_item(session, item: dict, buyer_phone: str | None = None) -> dict
     product = get_product(session, item["product"])
     cluster = get_cluster(session, item["location"])
     package = Decimal(item["package_size_kg"]) if item.get("package_size_kg") else None
-    requested = quantity_to_kg(
-        Decimal(item["quantity"]),
-        item.get("quantity_unit"),
-        package,
-        product.canonical_name,
-    )
+    unit = item.get("quantity_unit") or _default_unit(product.canonical_name)
+    requested = quantity_to_kg(Decimal(item["quantity"]), unit, package, product.canonical_name)
     if requested is None or requested <= 0:
         raise CatalogueError(item["product"])
+    asked = f"{plain_decimal(Decimal(item['quantity']))} {unit}"
+    requested, label = _whole_bags(requested, asked, package, product.canonical_name)
     result = match_product(
         session,
         product=product,
@@ -689,9 +709,7 @@ def _deal_from_item(session, item: dict, buyer_phone: str | None = None) -> dict
         "cluster_id": cluster.id,
         "requested_kg": format(requested, "f"),
         "package_size_kg": item.get("package_size_kg"),
-        "quantity_label": (
-            f"{plain_decimal(Decimal(item['quantity']))} {item.get('quantity_unit') or 'kg'}"
-        ),
+        "quantity_label": label,
         "local_available": result.local_available,
         "nearest_name": None if result.nearest_cluster is None else result.nearest_cluster.name,
         "nearest_km": None
@@ -731,6 +749,22 @@ def _deal_from_item(session, item: dict, buyer_phone: str | None = None) -> dict
             for leg in result.plan
         ],
     }
+
+
+def _default_unit(product: str | None) -> str:
+    """A bare number for fertiliser is bags ("DAP 500 chahiye"); goods sold loose are kg."""
+    return "bag" if default_bag_kg(product) is not None else "kg"
+
+
+def _whole_bags(
+    requested_kg: Decimal, asked: str, package: Decimal | None, product: str
+) -> tuple[Decimal, str]:
+    """Vendors sell whole bags. 35 kg of DAP becomes 1 bag (50 kg), and the reply says so."""
+    size = package or default_bag_kg(product)
+    if size is None or size <= 1 or requested_kg % size == 0:
+        return requested_kg, asked
+    bags = (requested_kg / size).to_integral_value(rounding=ROUND_CEILING)
+    return bags * size, f"{asked} → {plain_decimal(bags)} bag ({plain_decimal(bags * size)} kg)"
 
 
 def _apply_deal(session, speaker, draft: dict, option_index: int | None) -> tuple[str, int]:
@@ -1084,7 +1118,11 @@ def _chosen_vendor(session, pending: Message, parsed, named, text: str) -> Vendo
 
 def _picks_by_name(text: str) -> bool:
     return _only_this_vendor(text) or (
-        re.search(r"wala|wale|wali|vala|lena|le\s*lo|chahiye|chaiye", text, re.IGNORECASE)
+        re.search(
+            r"wala|wale|wali|vala|lena|le\s*lo|chahiye|chaiye|\bse\b|dila|dilwa|de\s*do|dedo",
+            text,
+            re.IGNORECASE,
+        )
         is not None
     )
 
@@ -1104,13 +1142,15 @@ def _requote(session, order: dict, item: ExtractedItem) -> dict:
     """The same order at the quantity the buyer just gave."""
     product = get_product(session, order["product"])
     package = Decimal(order["package_size_kg"]) if order.get("package_size_kg") else None
-    unit = item.quantity_unit or "kg"
+    unit = item.quantity_unit or _default_unit(product.canonical_name)
     requested = quantity_to_kg(item.quantity, unit, package, product.canonical_name)
     if requested is None or requested <= 0:
         return order
+    asked = f"{plain_decimal(item.quantity)} {unit}"
+    requested, label = _whole_bags(requested, asked, package, product.canonical_name)
     changed = dict(order)
     changed["requested_kg"] = format(requested, "f")
-    changed["quantity_label"] = f"{plain_decimal(item.quantity)} {unit}"
+    changed["quantity_label"] = label
     return changed
 
 
@@ -1303,7 +1343,7 @@ def _apply_defaults(item: dict, assumptions: list[str]) -> None:
             item["package_size_kg"] = format(default, "f")
             assumptions.append(f"{item['product']} bag = {format(default, 'f')} kg.")
     if item.get("quantity") and not item.get("quantity_unit"):
-        item["quantity_unit"] = "kg"
+        item["quantity_unit"] = _default_unit(item.get("product"))
 
 
 def _missing_slot(intent: str, item: dict) -> str | None:
@@ -1470,7 +1510,7 @@ def _last_trade(session: Session, phone: str) -> tuple[str | None, str | None]:
     return product, location
 
 
-HISTORY_TURNS = 10  # each turn is the user's line plus the bot's reply
+HISTORY_TURNS = 5  # each turn is the user's line plus the bot's reply
 
 
 def _history(session: Session, phone: str, limit: int = HISTORY_TURNS) -> str:
@@ -1581,7 +1621,17 @@ def _desired_place(text: str) -> str | None:
 
 
 def _is_price_question(text: str) -> bool:
-    return re.search(r"se\s+kam|se\s+zyada|se\s+sasta", text, re.IGNORECASE) is not None
+    if re.search(r"se\s+kam|se\s+zyada|se\s+sasta", text, re.IGNORECASE):
+        return True
+    # "total stock in lucknow", "kitna stock hai": a look at the board, not a listing.
+    return re.search(r"\d", text) is None and (
+        re.search(
+            r"total\s+stock|stock\s+(?:kitna|in|available)|kitna\s+stock|kitna\s+bacha",
+            text,
+            re.IGNORECASE,
+        )
+        is not None
+    )
 
 
 def _ceiling_per_kg(text: str) -> Decimal | None:
@@ -1603,7 +1653,9 @@ def _jump_out(session, speaker, text: str, parsed, pending: Message | None = Non
         if pending is not None:
             _close(pending, "completed", "not_required", "")
         return _board_reply(session, speaker, text, unknown, rejected)
-    if _is_price_question(text) or parsed.intent == "price_check":
+    wants = re.search(r"chahiye|chaiye|chahye|kharid|lena\b", text, re.IGNORECASE) is not None
+    has_qty = any(item.quantity for item in parsed.items)
+    if (_is_price_question(text) or parsed.intent == "price_check") and not (wants and has_qty):
         if pending is not None:
             _close(pending, "completed", "not_required", "")
         if not any(item.product for item in parsed.items):
@@ -1647,6 +1699,25 @@ def _pending(session: Session, phone: str) -> Message | None:
         )
         .order_by(Message.id.desc())
     )
+
+
+def _claim(session: Session, pending: Message) -> bool:
+    """Take the open offer in one database step, so two quick "haan"s cannot both confirm it.
+
+    Each chat message runs in its own Streamlit thread. Both threads can read the same open
+    offer; only the one whose UPDATE still finds it open wins.
+    """
+    claimed = session.execute(
+        update(Message)
+        .where(
+            Message.id == pending.id,
+            Message.processing_status == "awaiting_confirmation",
+        )
+        .values(processing_status="completed")
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    session.commit()
+    return claimed == 1
 
 
 def _record(
@@ -1699,7 +1770,8 @@ def _close(message: Message, processing: str, confirmation: str, reply: str) -> 
 
 def _reject_pending(session, speaker, pending: Message, text: str) -> str:
     language = (pending.extracted_data or {}).get("language", "hinglish")
-    reply = _phrase("rejected", language)
+    is_order = (pending.extracted_data or {}).get("kind") == "deal"
+    reply = _phrase("order_cancelled" if is_order else "rejected", language)
     _close(pending, "rejected", "rejected", reply)
     _record(
         session,
@@ -1734,6 +1806,10 @@ def _option_index(text: str) -> int | None:
     if token in {"1", "2", "3"}:
         return int(token) - 1
     return None
+
+
+def _slot_phrase(slot: str | None) -> str:
+    return "ask_product_plain" if slot == "product" else f"ask_{slot}"
 
 
 def _phrase(key: str, language: str) -> str:
@@ -1844,6 +1920,21 @@ PHRASES = {
         "english": "This does not cover the full quantity.",
         "hindi": "यह पूरी मात्रा कवर नहीं करता.",
         "hinglish": "Yeh poori quantity cover nahi karta.",
+    },
+    "order_cancelled": {
+        "english": "Okay, order cancelled. No stock was taken.",
+        "hindi": "ठीक है, ऑर्डर रद्द. कोई स्टॉक नहीं कटा.",
+        "hinglish": "Theek hai, order cancel. Koi stock nahi kata.",
+    },
+    "already_done": {
+        "english": "Already done. See the deal above.",
+        "hindi": "यह पहले ही हो गया. ऊपर सौदा देखें.",
+        "hinglish": "Yeh ho chuka hai. Upar deal dekho.",
+    },
+    "nothing_open": {
+        "english": "Nothing is waiting for a yes. Send a listing, a rate check, or a buy.",
+        "hindi": "अभी हाँ के लिए कुछ नहीं है. लिस्टिंग, रेट या खरीद लिखो.",
+        "hinglish": "Abhi Haan ke liye kuch khula nahi hai. Listing, rate ya kharid likho.",
     },
     "deals_head": {
         "english": "Your confirmed deals:",

@@ -6,7 +6,6 @@ from itertools import groupby
 from zoneinfo import ZoneInfo
 
 import streamlit as st
-import streamlit.components.v1 as components
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -258,7 +257,8 @@ def _thread(history: list[Message]) -> None:
         if message.reply_text:
             bubbles.append(_bubble(message.reply_text, outgoing=False, stamp=stamp))
     body = "".join(bubbles) or '<p class="empty">No messages yet</p>'
-    components.html(
+    # st.iframe replaces st.components.v1.html. Every message is html.escape()d above.
+    st.iframe(
         f"""
         <style>
           html, body {{ margin: 0; background: #ECE5DD; }}
@@ -292,7 +292,6 @@ def _thread(history: list[Message]) -> None:
         </script>
         """,
         height=440,
-        scrolling=False,
     )
 
 
