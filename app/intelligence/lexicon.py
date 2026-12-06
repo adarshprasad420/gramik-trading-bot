@@ -10,11 +10,13 @@ LOCATION_ALIASES: tuple[tuple[str, str], ...] = (
     ("barabaki", "Barabanki"),
     ("barabanky", "Barabanki"),
     ("bara banki", "Barabanki"),
+    ("bbk", "Barabanki"),
     ("बाराबंकी", "Barabanki"),
     ("lucknow", "Lucknow"),
     ("lakhnau", "Lucknow"),
     ("lucknaw", "Lucknow"),
     ("lko", "Lucknow"),
+    ("lkw", "Lucknow"),
     ("लखनऊ", "Lucknow"),
     ("sitapur", "Sitapur"),
     ("sitapurh", "Sitapur"),
@@ -30,6 +32,7 @@ LOCATION_ALIASES: tuple[tuple[str, str], ...] = (
     ("raebareli", "Raebareli"),
     ("rae bareli", "Raebareli"),
     ("rai bareli", "Raebareli"),
+    ("rbl", "Raebareli"),
     ("रायबरेली", "Raebareli"),
     ("sultanpur", "Sultanpur"),
     ("sultan pur", "Sultanpur"),
@@ -102,6 +105,7 @@ QTL = r"(?:quintals?|qtl|quintel|quantal|kuantal|क्विंटल)"
 TON = r"(?:tonnes?|tons?|mt|टन)"
 UNIT = rf"(?:{BAG}|{KG}|{QTL}|{TON})"
 CURRENCY = r"(?:₹|rs\.?|inr|rupees?|rupaye?|rupaya|रुपये|रुपए|रुपया)"
+
 
 def resolve_name(text: str | None, aliases: tuple[tuple[str, str], ...]) -> str | None:
     """Map a messy phrase onto one canonical name. Longest alias wins."""

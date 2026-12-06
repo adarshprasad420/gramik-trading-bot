@@ -32,6 +32,6 @@ def test_examples_from_the_brief():
     assert buy.items[0].product == "Urea"
     assert buy.items[0].quantity == 250
 
-    per_kg = extract_message("Mere paas 200 kg urea hai, 28 rupaye kilo")
+    per_kg = extract_message("Mere paas 200 kg urea hai, 6 rupaye kilo")
     assert per_kg.items[0].price_unit == "kg"
     assert per_kg.items[0].quantity_unit == "kg"

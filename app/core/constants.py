@@ -29,9 +29,7 @@ LISTING_ACTIVE = "active"
 LISTING_REMOVED = "removed"
 LISTING_EXPIRED = "expired"
 
-ORDER_PENDING = "pending"
 ORDER_CONFIRMED = "confirmed"
-ORDER_CANCELLED = "cancelled"
 
 ALLOCATION_CONFIRMED = "confirmed"
 

@@ -81,7 +81,7 @@ def seed_demo(session: Session) -> None:
     _offer(session, vendors["F"], products["DAP"], "2000", "50", "15", fresh)
     _offer(session, vendors["C"], products["Urea"], "270", "45", "500", fresh)
     _offer(session, vendors["D"], products["Urea"], "265", "45", "150", fresh)
-    _offer(session, vendors["G"], products["MOP"], "1200", "50", "40", fresh)
+    _offer(session, vendors["G"], products["MOP"], "1700", "50", "40", fresh)
     expired = _offer(
         session,
         vendors["H"],

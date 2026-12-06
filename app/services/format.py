@@ -10,6 +10,21 @@ def money(value: Decimal) -> str:
     return f"{quantized:.2f}"
 
 
+def inr(value: Decimal) -> str:
+    """Indian grouping for a whole-rupee total: 333350 -> 3,33,350."""
+    digits = str(int(value.quantize(Decimal("1"))))
+    if len(digits) <= 3:
+        return digits
+    head, tail = digits[:-3], digits[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        groups.insert(0, head)
+    return ",".join(groups + [tail])
+
+
 def quantity_text(quantity_kg: Decimal, package_size_kg: Decimal | None) -> str:
     if package_size_kg and package_size_kg > 0:
         bags = quantity_kg / package_size_kg

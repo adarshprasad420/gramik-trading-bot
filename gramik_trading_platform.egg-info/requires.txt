@@ -1,8 +1,0 @@
-streamlit<2.0,>=1.40
-pydantic<3.0,>=2.9
-sqlalchemy<3.0,>=2.0
-python-dotenv<2.0,>=1.0
-
-[dev]
-pytest<10.0,>=8.0
-ruff<1.0,>=0.9

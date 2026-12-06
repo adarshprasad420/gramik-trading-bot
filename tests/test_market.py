@@ -50,25 +50,25 @@ def test_database_rejects_bad_stock_and_duplicate_listings(session):
 
 def test_listing_is_not_public_until_haan(session):
     speaker = Speaker(name="New Vendor", phone="9810000099", cluster_name="Sitapur")
-    reply = handle_message(session, speaker, "SSP 910 me 12 bag hai")
+    reply = handle_message(session, speaker, "SSP 510 me 12 bag hai")
     assert "Haan" in reply or "हाँ" in reply
     assert _ssp(session) == []
     handle_message(session, speaker, "nahi")
     assert _ssp(session) == []
 
-    handle_message(session, speaker, "SSP 910 me 12 bag hai")
+    handle_message(session, speaker, "SSP 510 me 12 bag hai")
     published = handle_message(session, speaker, "haan")
     assert "Lag gaya" in published
     board = _ssp(session)
     assert len(board) == 1
-    assert board[0].price == Decimal("910.00")
+    assert board[0].price == Decimal("510.00")
     listing_id = board[0].id
 
-    handle_message(session, speaker, "SSP rate change karke 880 kar do")
+    handle_message(session, speaker, "SSP rate change karke 490 kar do")
     handle_message(session, speaker, "haan")
     session.expire_all()
     updated = session.get(Listing, listing_id)
-    assert updated.price == Decimal("880.00")
+    assert updated.price == Decimal("490.00")
     assert updated.status == "active"
 
     handle_message(session, speaker, "SSP khatam, hata do")
@@ -134,6 +134,75 @@ def test_buyer_slang_is_not_treated_as_a_stock_question(session):
     assert "stock" not in second.casefold()
     assert "DAP" in second and "Urea" in second
     assert "kg" in second.casefold()
+
+
+def test_named_vendor_is_the_only_offer(session):
+    buyer = Speaker(name="Sunil", phone="9811111111", cluster_name="Lucknow")
+    handle_message(session, buyer, "DAP 50 bag chahiye")
+    reply = handle_message(session, buyer, "sirf imran se chaihiye")
+    assert "Imran Ali" in reply
+    assert "Anita" not in reply
+    assert "Deepak" not in reply
+    assert "Stock badal" not in reply
+    assert "Haan" in reply
+
+
+def test_stock_question_is_one_vendor(session):
+    buyer = Speaker(name="Sunil", phone="9811111111", cluster_name="Lucknow")
+    reply = handle_message(session, buyer, "abhi ka stock btaao imran ka")
+    assert "Imran Ali" in reply
+    assert "Anita" not in reply
+    assert "80 bag" in reply
+    assert "26.60/kg" in reply
+
+
+def test_a_product_name_asks_the_rate_not_for_a_selling_price(session, monkeypatch):
+    from app.intelligence.parser import extract_message
+    from app.intelligence.reader import ReadResult
+
+    def reader(text, context=None, history=None):
+        parsed = extract_message(text)
+        parsed.intent = "new_listing"
+        return ReadResult(relevant=True, reply=None, extraction=parsed)
+
+    monkeypatch.setattr("app.services.chat.read_turn", reader)
+    buyer = Speaker(name="Sunil", phone="9811111111", cluster_name="Lucknow")
+    reply = handle_message(session, buyer, "dap")
+    assert "Rate kya hai" not in reply
+    assert "Imran" in reply
+
+
+def test_nhi_chahiye_leaves_the_rate_question(session):
+    vendor = Speaker(name="Ramesh Yadav", phone="9810000001", cluster_name="Barabanki")
+    asked = handle_message(session, vendor, "DAP hai")
+    assert "Rate kya hai" in asked
+    reply = handle_message(session, vendor, "nhi chahiye")
+    assert "Rate kya hai" not in reply
+    assert "Theek hai" in reply
+
+
+def test_a_rate_ceiling_is_not_a_stock_question(session):
+    buyer = Speaker(name="Sunil", phone="9811111111", cluster_name="Lucknow")
+    handle_message(session, buyer, "DAP hai")
+    ceiling = handle_message(session, buyer, "dap milega 200/kg se kam me?")
+    assert "Kitna stock" not in ceiling
+    assert "Rate kya hai" not in ceiling
+    assert "Imran" in ceiling
+    follow = handle_message(session, buyer, "are bhai chahiye mujhe")
+    assert "DAP" in follow
+    assert "Kya kharidna" not in follow
+    assert "kg" in follow.casefold()
+
+
+def test_follow_up_keeps_the_product_and_shows_per_kg(session):
+    speaker = Speaker(name="Ramesh Yadav", phone="9810000001", cluster_name="Barabanki")
+    handle_message(session, speaker, "urea in lucknow 45/kg se kam")
+    reply = handle_message(session, speaker, "kitne ka milega per kg?")
+    assert "Kaun sa product" not in reply
+    assert "Urea" in reply
+    assert "Lucknow" in reply
+    assert "Abdul Khan" in reply
+    assert "5.89/kg" in reply
 
 
 def test_later_message_replaces_the_open_question(session):

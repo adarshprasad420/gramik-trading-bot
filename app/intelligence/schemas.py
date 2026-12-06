@@ -31,4 +31,6 @@ class Extraction(BaseModel):
     location: str | None = None
     sender_name: str | None = None
     items: list[ExtractedItem] = Field(default_factory=list)
+    # 1, 2 or 3 when the message picks one of the numbered offers the bot just sent.
+    option: int | None = None
     raw_text: str

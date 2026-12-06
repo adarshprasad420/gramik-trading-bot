@@ -6,11 +6,16 @@ Gramik does not hold inventory. The bot should not favour a vendor except throug
 
 ## Run
 
+Python 3.12.
+
 ```bash
 cd ~/Documents/gramin_assignment
+python -m venv .venv
 source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env        # optional: add a key to use the LLM reader
 python -m pytest
-python -m app.intelligence.evaluate
+python -m app.intelligence.evaluate --no-write
 streamlit run streamlit_app.py
 ```
 
@@ -18,8 +23,8 @@ Open the local URL Streamlit prints. The demo database is created at `data/grami
 
 ## What to click for the three-minute recording
 
-1. Persona **Ramesh (vendor, Barabanki)**. Send `SSP 910 me 12 bag hai`, then `haan`. The Sitapur/Barabanki board gains one SSP row. Send `SSP ka rate 880 kar do`, then `haan`. The same row changes. Send `SSP khatam, hata do`, then `haan`. It leaves the board.
-2. Persona **Sunil (buyer, Lucknow)**. Send `DAP 250 bag chahiye`. Imran has 80 bags and Ramesh has 200, so the bot proposes a split. Phone numbers are hidden. Send `haan`. Stock falls, and both phone numbers appear on the deal.
+1. Persona **Ramesh (vendor, Barabanki)**. Send `SSP 510 me 12 bag hai`, then `haan`. The Sitapur/Barabanki board gains one SSP row. Send `SSP ka rate 490 kar do`, then `haan`. The same row changes. Send `SSP khatam, hata do`, then `haan`. It leaves the board.
+2. Persona **Sunil (buyer, Lucknow)**. Send `DAP 250 bag chahiye`. Nobody has 250 bags, so the bot shows the best three offers by landed cost (price plus freight, shown as "bhaada") and proposes a split: Imran 80 bag + Ramesh 170 bag, kul ₹3,35,900. Phone numbers are hidden. Send `haan` (or `1`, `2`, `3` to take one vendor). Stock falls and both phone numbers appear. Switch to persona **Imran (vendor, Lucknow)**: the bot has told him who bought, how much, the value, and the stock left.
 3. Persona **Geeta (buyer, Hardoi)**. Send `DAP 10 bag chahiye`. Hardoi has no DAP. The reply names Lucknow as the nearest cluster that does. Send `Paddy seed 10 bag chahiye`. Nobody has it.
 
 `nahi` publishes nothing.
@@ -32,11 +37,20 @@ Open the local URL Streamlit prints. The demo database is created at `data/grami
 | `app/services` | Confirmation, stock, price flags, matching. |
 | `app/database` | Tables, SQLite, demo seed. |
 | `streamlit_app.py` | Streamlit stand-in for WhatsApp. |
-| `data/messages.json` | 61 labelled messages. |
+| `data/messages.json` | 61 labelled messages written while the rules were built (dev set). |
+| `data/messages_holdout.json` | 40 labelled messages written blind, by an agent that never saw the code. The prompt was later tuned on its misses. |
+| `data/messages_blind2.json` | 40 more, by a fresh agent. Its misses were used for general fixes. |
+| `data/messages_blind3.json` | 40 more, by a third fresh agent after every fix. Scored once; the honest number. |
 | `docs/DESIGN_NOTE.md` | The one-page note. |
-| `docs/ACCURACY.md` | Field accuracy. Regenerate with the evaluate command. |
+| `docs/ACCURACY.md` | Field accuracy, score history, and every miss. |
 
-Every chat line is read first by `app/intelligence/reader.py`. That reader throws away greetings and slang that are not a trade, and it turns a messy buy ("stock nahi, mujhe chahiye") into an intent plus fields. With `GRAMIK_LLM_API_KEY` set (or `OPENAI_API_KEY`), it calls an OpenAI-compatible chat API (`GRAMIK_LLM_BASE_URL`, `GRAMIK_LLM_MODEL`). With no key, or if the call fails, the same reader uses the rule parser. The model never writes a listing, a price, or a stock number. `app/services` still asks `Haan` and is the only code that changes the database.
+Every chat line goes through three steps: **the LLM reads, code checks, the person confirms.**
+
+1. **Read.** `app/intelligence/reader.py` sends the message to an OpenAI-compatible chat API (`GRAMIK_LLM_API_KEY`, `GRAMIK_LLM_BASE_URL`, `GRAMIK_LLM_MODEL`). The model returns JSON: relevant or not, intent, language, district, and per product the price, quantity and units exactly as written. It also drops greetings and off-topic chat, says which numbered offer a buyer picked, and spots questions about a deal already made. The last 10 turns of the chat go with every message, so "2 wala" or "Anita wala" refer to the offers just shown. If there is no key, or the call fails twice, the rule parser (`parser.py`) returns the same structure.
+2. **Check.** Code, not the model, decides what is real. Every price, quantity and bag size the model returns must appear as a number in the message, or it is dropped and the bot asks for it. Units the model left empty are taken from the rule parser. Products must be in the catalogue. Unit conversion to ₹/kg and kg happens in `units.py`.
+3. **Confirm.** The bot reads the listing or deal back and only `Haan` writes. `app/services` is the only code that changes the database.
+
+**Matching** ranks offers by landed cost per kg: the vendor's price plus freight to the buyer's district (₹0.004 per kg per km, about ₹4 per tonne-km). Price and distance become one rupee number, so there are no arbitrary weights. Stock breaks ties. One vendor who can fill the whole order is preferred to a split; otherwise the split fills from the cheapest landed cost up. A buyer is never offered their own stock. If the buyer's cluster has nothing, the reply names the nearest cluster that does.
 
 A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rate, and the district repeated. "Kitna stock hai?" is only for someone posting a listing.
 
@@ -48,16 +62,36 @@ A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rat
 - One current listing row per vendor per product. An update rewrites that row. Old wording stays in the `messages` table.
 - If someone says "bag" and not the kilogram size, DAP is 50 kg, urea is 45 kg, and the bot repeats that before it asks for `Haan`.
 - Listings expire after 7 days.
+- Freight is ₹0.004 per kg per km between district headquarters (`FREIGHT_RS_PER_KG_KM`).
+- Prices in the test data follow the real market: urea about ₹266 per 45 kg bag (government fixed), DAP about ₹1,350 per 50 kg bag.
 - A price is flagged when it is more than 25% away from the median ₹/kg of at least two other active listings for the same product in the same cluster.
 - The buyer sees the vendor's name and district before confirming, and the phone number only after `Haan`.
 - Money and stock use `Decimal`. Stock is stored in kilograms. The original price unit is kept.
 
 ## Tests and accuracy
 
-`pytest` covers the labelled messages, the confirmation gate, a 250 bag DAP split, the outlier flag, and an empty cluster.
+`pytest` covers the labelled messages, the confirmation gate, a 250 bag DAP split, the vendor's deal notice, landed-cost ranking, the outlier flag, an empty cluster, off-topic chat, picking an offer in words (by number or by vendor name), questions about a deal (a vendor's number before and after `Haan`), and the checks on what the LLM returns.
 
-`python -m app.intelligence.evaluate` rewrites `docs/ACCURACY.md`.
+```bash
+python -m app.intelligence.evaluate --no-write                          # rules on every set, print only
+python -m app.intelligence.evaluate --reader both --llm-sets blind3 --no-write   # also the LLM (needs a key, ~10 min)
+```
+
+On **blind3**, 40 messages written by a fresh agent after every fix and scored once, with no
+changes made for it:
+
+| Reader | Fully correct | Intent | Product | Price | Stock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rules only | 57% | 85% | 100% | 81% | 81% |
+| LLM (`gpt-oss-120b` on Groq) + checks in code | **88%** | 98% | 100% | 93% | 100% |
+
+Earlier sets were used to find and fix mistakes, so their later scores are optimistic: on blind2
+the LLM went from 70% on its first blind run to 95% after fixes made from its misses. The rules
+score 100% on the 61 dev messages because they were written against them; that number says little.
+Full table, history and every miss: `docs/ACCURACY.md`.
 
 ## Tools
 
-Cursor, with the Grok model, was used to help write this prototype. The running app calls an LLM only when `GRAMIK_LLM_API_KEY` or `OPENAI_API_KEY` is set. The model only reads the chat. Listings, stock, and deals stay in `app/services`. Be ready to walk through `app/intelligence/reader.py` and `app/services/chat.py` without the generated code in front of you.
+Cursor, with the Grok model, was used to help write this prototype. Claude Code (Anthropic) was used to review it against the brief, fix bugs found by sending off-topic messages, add the vendor deal notice and landed-cost matching, write tests, and check the LLM reader. The three blind test sets were written by separate Claude agents that were not shown any code or prompt.
+
+The running app calls an LLM only when a key is set. The model only reads the chat. Listings, stock, and deals stay in `app/services`. Why that split, and what a message costs, is in `docs/DESIGN_NOTE.md`.

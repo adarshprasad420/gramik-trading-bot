@@ -20,10 +20,9 @@ OUTLIER_LOW_RATIO = Decimal(os.getenv("OUTLIER_LOW_RATIO", "0.75"))
 OUTLIER_HIGH_RATIO = Decimal(os.getenv("OUTLIER_HIGH_RATIO", "1.25"))
 MIN_PEER_LISTINGS = int(os.getenv("MIN_PEER_LISTINGS", "2"))
 
-# Ranking weights for a single buyer option. They sum to 1.
-WEIGHT_PRICE = 0.50
-WEIGHT_DISTANCE = 0.30
-WEIGHT_STOCK = 0.20
+# Offers are ranked by landed cost: price plus road freight to the buyer.
+# About ₹4 per tonne-km by truck, i.e. ₹0.004 per kg per km (₹0.20 per 50 kg bag per km).
+FREIGHT_RS_PER_KG_KM = Decimal(os.getenv("FREIGHT_RS_PER_KG_KM", "0.004"))
 
 # The reader calls this before any listing or order code. Empty key means rules only.
 LLM_API_KEY = os.getenv("GRAMIK_LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or ""

@@ -20,6 +20,8 @@ def unit_name(raw: str | None) -> str | None:
         "boriya",
         "katta",
         "kattas",
+        "bora",
+        "nag",
         "बैग",
         "बोरी",
         "बोरियां",
@@ -27,7 +29,17 @@ def unit_name(raw: str | None) -> str | None:
         return "bag"
     if token in {"kg", "kgs", "kilo", "kilogram", "kilograms", "किलो"}:
         return "kg"
-    if token in {"quintal", "quintals", "qtl", "quintel", "quantal", "kuantal", "क्विंटल"}:
+    if token in {
+        "quintal",
+        "quintals",
+        "qtl",
+        "quintel",
+        "quantal",
+        "kuantal",
+        "kunttal",
+        "kuntal",
+        "क्विंटल",
+    }:
         return "quintal"
     if token in {"ton", "tons", "tonne", "tonnes", "mt", "टन"}:
         return "ton"

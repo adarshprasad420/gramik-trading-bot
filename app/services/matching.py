@@ -1,4 +1,10 @@
-"""Best three offers, a split fill, and the nearest cluster that actually has stock."""
+"""Best three offers, a split fill, and the nearest cluster that actually has stock.
+
+Ranking is landed cost per kg: the vendor's price plus freight to the buyer's district.
+Price and distance become one rupee number, so there are no weights to defend.
+Stock breaks ties (a vendor who can fill the order wins), then the older listing.
+The split fills from the same order, so the top option is always the first leg.
+"""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -7,7 +13,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.config import WEIGHT_DISTANCE, WEIGHT_PRICE, WEIGHT_STOCK
+from app.core.config import FREIGHT_RS_PER_KG_KM
 from app.core.constants import LISTING_ACTIVE
 from app.database.models import Cluster, Listing, Product, Vendor
 from app.services.geo import distance_km
@@ -18,8 +24,12 @@ from app.services.inventory import expire_stale
 class RankedOffer:
     listing: Listing
     distance_km: float
-    score: float
+    landed_per_kg: Decimal
     same_cluster: bool
+
+    @property
+    def freight_per_kg(self) -> Decimal:
+        return self.landed_per_kg - self.listing.normalized_price_per_kg
 
 
 @dataclass
@@ -66,11 +76,13 @@ def match_product(
     product: Product,
     buyer_cluster: Cluster,
     requested_kg: Decimal,
+    exclude_phone: str | None = None,
 ) -> MatchResult:
+    """exclude_phone drops the buyer's own listings, so nobody is offered his own stock."""
     listings = [
         listing
         for listing in load_available(session, product.id)
-        if listing.vendor.cluster is not None
+        if listing.vendor.cluster is not None and listing.vendor.phone != exclude_phone
     ]
     return _match_loaded(listings, product, buyer_cluster, requested_kg)
 
@@ -91,8 +103,9 @@ def _match_loaded(
 
     local_available = any(same for _, _, same in located)
     nearest_cluster, nearest_distance = _nearest_other(located, buyer_cluster)
-    options = _rank(located)[:3]
-    plan = _split(located, requested_kg)
+    ranked = _rank(located, requested_kg)
+    options = ranked[:3]
+    plan = _split(ranked, requested_kg)
     covered = sum((leg.quantity_kg for leg in plan), Decimal("0"))
     return MatchResult(
         product=product,
@@ -124,53 +137,50 @@ def _nearest_other(
     return best
 
 
-def _rank(located: list[tuple[Listing, float, bool]]) -> list[RankedOffer]:
-    if not located:
-        return []
-    prices = [listing.normalized_price_per_kg for listing, _, _ in located]
-    distances = [distance for _, distance, _ in located]
-    stocks = [listing.quantity_available_kg for listing, _, _ in located]
-    offers = []
-    for listing, distance, same in located:
-        score = (
-            WEIGHT_PRICE * _low_score(listing.normalized_price_per_kg, prices)
-            + WEIGHT_DISTANCE
-            * _low_score(
-                Decimal(str(round(distance, 3))), [Decimal(str(round(d, 3))) for d in distances]
-            )
-            + WEIGHT_STOCK * _high_score(listing.quantity_available_kg, stocks)
+def landed_per_kg(listing: Listing, distance: float) -> Decimal:
+    freight = FREIGHT_RS_PER_KG_KM * Decimal(str(round(distance, 1)))
+    return (listing.normalized_price_per_kg + freight).quantize(Decimal("0.0001"))
+
+
+def _rank(located: list[tuple[Listing, float, bool]], requested_kg: Decimal) -> list[RankedOffer]:
+    offers = [
+        RankedOffer(
+            listing=listing,
+            distance_km=distance,
+            landed_per_kg=landed_per_kg(listing, distance),
+            same_cluster=same,
         )
-        offers.append(
-            RankedOffer(listing=listing, distance_km=distance, score=score, same_cluster=same)
+        for listing, distance, same in located
+    ]
+    offers.sort(
+        key=lambda offer: (
+            offer.landed_per_kg,
+            -min(offer.listing.quantity_available_kg, requested_kg),
+            offer.listing.id,
         )
-    offers.sort(key=lambda offer: offer.score, reverse=True)
+    )
     return offers
 
 
-def _split(located: list[tuple[Listing, float, bool]], requested_kg: Decimal) -> list[SplitLeg]:
-    ordered = sorted(located, key=lambda row: (row[0].normalized_price_per_kg, row[1]))
+def _split(ranked: list[RankedOffer], requested_kg: Decimal) -> list[SplitLeg]:
+    """One vendor if someone can fill it; otherwise fill from the cheapest landed cost up."""
+    whole = next(
+        (offer for offer in ranked if offer.listing.quantity_available_kg >= requested_kg), None
+    )
+    if whole is not None:
+        return [
+            SplitLeg(listing=whole.listing, quantity_kg=requested_kg, distance_km=whole.distance_km)
+        ]
     remaining = requested_kg
     legs: list[SplitLeg] = []
-    for listing, distance, _same in ordered:
+    for offer in ranked:
         if remaining <= 0:
             break
-        take = min(listing.quantity_available_kg, remaining)
+        take = min(offer.listing.quantity_available_kg, remaining)
         if take <= 0:
             continue
-        legs.append(SplitLeg(listing=listing, quantity_kg=take, distance_km=distance))
+        legs.append(
+            SplitLeg(listing=offer.listing, quantity_kg=take, distance_km=offer.distance_km)
+        )
         remaining -= take
     return legs
-
-
-def _low_score(value: Decimal, population: list[Decimal]) -> float:
-    low, high = min(population), max(population)
-    if high == low:
-        return 1.0
-    return float((high - value) / (high - low))
-
-
-def _high_score(value: Decimal, population: list[Decimal]) -> float:
-    low, high = min(population), max(population)
-    if high == low:
-        return 1.0
-    return float((value - low) / (high - low))

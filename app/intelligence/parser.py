@@ -26,6 +26,7 @@ from app.intelligence.lexicon import (
     QTY_CONTEXT,
     UNIT,
 )
+from app.intelligence.numbers import normalise_numbers
 from app.intelligence.schemas import ExtractedItem, Extraction
 from app.intelligence.units import unit_name
 
@@ -50,8 +51,9 @@ _LEADING_CURRENCY_RE = re.compile(
     re.IGNORECASE,
 )
 _SHORTHAND_RE = re.compile(
-    # (?!\d) stops "20 बैग" from backtracking into a quantity of 2.
-    rf"(\d+(?:\.\d+)?)\s*{BAG}\s+(\d+(?:\.\d+)?)(?!\d)(?!\s*{UNIT})",
+    # (?!\d) stops "20 बैग" from backtracking into a quantity of 2. The second number must not
+    # be a per-unit rate: in "200 bag 1350/bag" the 1350 is the price, not the quantity.
+    rf"(\d+(?:\.\d+)?)\s*{BAG}\s+(\d+(?:\.\d+)?)(?!\d)(?!\s*(?:/|per\b)?\s*{UNIT})",
     re.IGNORECASE,
 )
 _MEASURE_RE = re.compile(rf"(\d+(?:\.\d+)?)\s*({UNIT})", re.IGNORECASE)
@@ -63,13 +65,13 @@ _NAME_RE = re.compile(
 
 
 def extract_message(text: str) -> Extraction:
-    cleaned = _strip_thousands(text)
+    cleaned = normalise_numbers(text)
     folded = cleaned.casefold()
     intent = _detect_intent(folded)
     items = _extract_items(cleaned, intent)
     return Extraction(
         intent=intent,
-        language=_detect_language(text),
+        language=detect_language(text),
         location=_find_location(folded),
         sender_name=_find_sender_name(text),
         items=items,
@@ -77,11 +79,7 @@ def extract_message(text: str) -> Extraction:
     )
 
 
-def _strip_thousands(text: str) -> str:
-    return re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
-
-
-def _detect_language(text: str) -> str:
+def detect_language(text: str) -> str:
     if re.search(r"[\u0900-\u097F]", text):
         return "hindi"
     tokens = set(re.findall(r"[a-z]+", text.casefold()))
@@ -106,6 +104,37 @@ def _detect_language(text: str) -> str:
         "khatam",
         "bhav",
         "aur",
+        "namaste",
+        "namaskar",
+        "ji",
+        "bhaiya",
+        "kaise",
+        "ho",
+        "haal",
+        "theek",
+        "thik",
+        "accha",
+        "acha",
+        "kal",
+        "aaj",
+        "baje",
+        "nahi",
+        "nhi",
+        "mujhe",
+        "hamko",
+        "humko",
+        "tum",
+        "kyun",
+        "kaun",
+        "kitna",
+        "kitne",
+        "milega",
+        "hoon",
+        "karo",
+        "bhejo",
+        "lena",
+        "dena",
+        "haan",
     }
     if tokens & hinglish:
         return "hinglish"
@@ -344,8 +373,10 @@ def _parse_clause(clause: str, product: str | None, intent: str) -> ExtractedIte
     if unknown:
         _assign_unknowns(item, unknown, intent)
 
-    if item.quantity is None and intent == "buy" and re.search(
-        r"\b(?:bag|bags|bori|boriyan)\b", clause, re.IGNORECASE
+    if (
+        item.quantity is None
+        and intent == "buy"
+        and re.search(r"\b(?:bag|bags|bori|boriyan)\b", clause, re.IGNORECASE)
     ):
         bare = _BARE_NUMBER_RE.search(working)
         if bare is not None:

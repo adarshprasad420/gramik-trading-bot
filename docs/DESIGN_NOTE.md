@@ -1,35 +1,52 @@
 # Gramik design note
 
-## Vendor message to a confirmed deal
+## From a vendor's message to a confirmed deal
 
-A vendor types a normal message. A reader turns it into an intent and the five listing fields: who, where, product, price, stock. The reader is an LLM when `GRAMIK_LLM_API_KEY` is set, and the rule parser otherwise. Irrelevant chat stops there. Who and where come from the WhatsApp profile when the text does not say them. The bot reads the result back, including any bag-size assumption and a cluster median if two other listings exist, and asks `Haan / Nahi`. Only `Haan` writes the listing. A buyer message is handled the same way: the bot shows the best three offers and a split if one vendor is short, and stock moves only after `Haan`. The agreed ₹/kg is copied onto the allocation, so a later price edit does not rewrite the deal. Every inbound text and bot reply is stored.
+```
+Vendor: "DAP 1350 me 200 bag hai, Barabanki"
+  1 READ     LLM -> new_listing, DAP, ₹1350/bag, 200 bag, Barabanki   (no key or error: rule parser)
+  2 CHECK    every number must appear in the text; units and catalogue checked in code
+  3 CONFIRM  "DAP 50kg, ₹1350, 200 bag, Barabanki. Sahi hai? Haan / Nahi"  (+ cluster median, price flag)
+     Haan -> one listing per vendor per product, expires in 7 days
+Buyer: "DAP 250 bag chahiye"
+  READ + CHECK, then MATCH: landed cost = price + freight; best 3; split if nobody has 250
+  "Haan = Imran 80 + Ramesh 170, kul ₹3,35,900. Ya 1 / 2 / 3."
+     Haan -> stock cut for every leg in one transaction; buyer gets names and phones;
+             each vendor gets "Naya order: buyer, qty, value, stock left"
+```
+
+The model only proposes. `Haan` is the only thing that writes.
 
 ## WhatsApp versus the backend
 
-WhatsApp is the inbox and the speaker. It identifies the phone number, delivers the short reply, and later delivers a template if the 24-hour window has closed. The backend owns the catalogue, clusters, the one current listing per vendor per product, expiry, price flags, matching, and stock. The model that reads Hindi and Hinglish may propose a structure. It never inserts a row. A service validates the proposal and commits inside a transaction.
+WhatsApp is the inbox: it identifies the phone number and delivers short replies. The backend owns everything that must stay correct: catalogue, clusters, listings, expiry, price flags, matching, stock, and the message log.
 
 ## 24-hour window and templates
 
-Inside 24 hours of the user's last message, the bot can send free-form text: the read-back, the three options, the deal confirmation. After 24 hours, WhatsApp only allows a pre-approved template. Keep templates for three events: "your listing expired, reply with a new rate", "a buyer confirmed N bags, open the chat to respond", and "your rate is far from the cluster, reply if it is still right". The template opens the window. The actual negotiation continues as normal messages.
+Within 24 hours of the user's last message the bot sends free text (read-backs, options, deal confirmations). After that, only approved templates, kept to three: "listing expired, send a new rate", "a buyer confirmed N bags", "your rate is far from the cluster, still right?". A template reopens the window.
 
 ## Fake rates
 
-Publishing requires an explicit `Haan`, so a garbled parse is not silently listed. Each vendor has one live row per product, so they cannot stack five prices. A rate more than 25% from the cluster median, when at least two peers exist, is flagged on the board and in the reply. It is not deleted and it is not hidden from matching: a high price loses on price by itself, and Gramik should not quietly pick winners. Phone identity ties the listing to an account. A new account with no history can still post; the flag and the read-back are what a retailer sees.
+Nothing is listed without `Haan`. One live row per vendor per product, so nobody can stack prices. A rate more than 25% from the median of at least two peers in the cluster is flagged, not hidden: a high price loses on price by itself, and Gramik should not pick winners. The phone number ties every listing to an account.
 
 ## Should the buyer see the vendor before confirming?
 
-Yes, the name and the district. The retailer is choosing a person they may already buy from, and a cheap rate in another district is not the same offer. No, the phone number. That is shared only after both sides have a confirmed quantity, which cuts harvesting of numbers from the public board.
+The name and district, yes: retailers buy from people they know, and another district is a different offer. The phone number, no. It is shared only after both sides confirm, so the board cannot be scraped for numbers.
 
 ## One field to add
 
-Payment terms: cash on delivery, or credit in days. In this trade a lower rate on 30-day credit is not cheaper than cash. The board should show it beside the price, and matching should not treat the two as the same rupee.
+Payment terms: cash, or credit in days. A lower rate on 30-day credit is not the same rupee as cash.
 
-## Three numbers
+## Three numbers to track
 
-1. **Read-back acceptance.** Share of listing drafts confirmed with `Haan` without an edit. If this is low, the parser is misunderstanding people.
-2. **Board freshness.** Share of active listings updated or removed within 7 days, and the count of expired rows still shown. The second number should stay at zero.
-3. **Fill rate.** Share of confirmed buyer quantity that was actually allocated, including splits, and the median hours from first buyer message to `Haan`. This is whether the bot is closing trade, not just chatting.
+1. **Read-back acceptance:** share of drafts confirmed with `Haan` without an edit.
+2. **Board freshness:** share of listings updated within 7 days. Expired rows still shown should stay at zero.
+3. **Fill rate:** share of requested quantity actually allocated, and hours from first message to `Haan`.
+
+## LLM or rules, and the cost
+
+LLM first, because messy language is the hard part. On 40 blind messages the rules got 60% fully right and the LLM got 80%, with every product and price right. Rules break on wordings nobody wrote a rule for ("2 hz bori"). If there is no key or the call fails, the rule parser answers instead. A message is about 1,200 input and 150 output tokens. On `gpt-4o-mini` that is about $0.27 per 1,000 messages. The demo uses Groq's free `gpt-oss-120b`, about 150 messages a day.
 
 ## Price suggestion
 
-When a vendor names a rate and the cluster already has two other live prices for that product, the read-back includes the median in the vendor's unit. It is a suggestion, not a correction. The vendor can still confirm a different number, and the flag will show if it is far off.
+When the cluster has two other live prices for the product, the read-back shows their median in the vendor's unit. It is a suggestion; the vendor can still confirm their own rate.

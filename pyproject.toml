@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.9,<3.0",
     "sqlalchemy>=2.0,<3.0",
     "python-dotenv>=1.0,<2.0",
+    "certifi>=2023.7",
 ]
 
 [project.optional-dependencies]
@@ -34,3 +35,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# The WhatsApp-style CSS selectors in the page cannot be wrapped.
+"streamlit_app.py" = ["E501"]
