@@ -191,7 +191,7 @@ def test_a_rate_ceiling_is_not_a_stock_question(session):
     follow = handle_message(session, buyer, "are bhai chahiye mujhe")
     assert "DAP" in follow
     assert "Kya kharidna" not in follow
-    assert "kg" in follow.casefold()
+    assert "kitne bag" in follow.casefold()  # DAP is sold in bags
 
 
 def test_follow_up_keeps_the_product_and_shows_per_kg(session):
@@ -215,11 +215,11 @@ def test_later_message_replaces_the_open_question(session):
 
     handle_message(session, buyer, "nahi")
     place = handle_message(session, buyer, "barabanki nhi bhai deoriya me chahiye")
-    assert "deoriya" in place.casefold()
+    # Deoria has no market. The buyer's district is Deoria; distances are counted from it.
+    assert "DAP, Deoria" in place
     assert "Kitna kg" not in place
-    assert "Lucknow" in place
 
-    rates = handle_message(session, buyer, "urea dap 45/kg se kam hai?")
+    rates = handle_message(session, buyer, "urea dap 45/kg se kam hai lucknow me?")
     assert "Kitna kg" not in rates
     assert "se kam" in rates
     assert "Barabanki" not in rates

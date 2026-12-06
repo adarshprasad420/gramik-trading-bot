@@ -27,6 +27,8 @@ Open the local URL Streamlit prints. The demo database is created at `data/grami
 2. Persona **Sunil (buyer, Lucknow)**. Send `DAP 250 bag chahiye`. Nobody has 250 bags, so the bot shows the best three offers by landed cost (price plus freight, shown as "bhaada") and proposes a split: Imran 80 bag + Ramesh 170 bag, kul ₹3,35,900. Phone numbers are hidden. Send `haan` (or `1`, `2`, `3` to take one vendor). Stock falls and both phone numbers appear. Switch to persona **Imran (vendor, Lucknow)**: the bot has told him who bought, how much, the value, and the stock left.
 3. Persona **Geeta (buyer, Hardoi)**. Send `DAP 10 bag chahiye`. Hardoi has no DAP. The reply names Lucknow as the nearest cluster that does. Send `Paddy seed 10 bag chahiye`. Nobody has it.
 
+4. Persona **New buyer, any district** (no saved district, like a new WhatsApp number). Send `DAP 30 bag chahiye`. The bot asks `Aap kis district se ho?`. Reply `mau se hu`. Mau has no market, so the reply names the nearest district with stock and ranks offers by landed cost, with every distance counted from Mau.
+
 `nahi` publishes nothing.
 
 ## How the code is split
@@ -58,6 +60,7 @@ A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rat
 
 - A cluster is one district in Uttar Pradesh. Rates in the brief already differ by district, and a retailer hauls from the next district, not across the state.
 - Distance is between district headquarters. Vendors do not have GPS coordinates.
+- A buyer can be in any of the 75 UP districts (`app/services/places.py`). The district named in the message wins over the saved one. Every distance and freight figure is counted from the buyer's own district headquarters, so one reply never mixes two starting points. A seller in a district without a market is listed in the nearest market, and the reply says so. A buyer with no saved district who names none is asked for it before any offer. A place outside UP gets "board pe nahi hai".
 - The sender's name and phone come from the chat profile. In production that is the WhatsApp account. The message text rarely contains them.
 - One current listing row per vendor per product. An update rewrites that row. Old wording stays in the `messages` table.
 - If someone says "bag" and not the kilogram size, DAP is 50 kg, urea is 45 kg, and the bot repeats that before it asks for `Haan`.

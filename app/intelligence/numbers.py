@@ -73,8 +73,17 @@ _VARIETY = (
 )
 
 
+# "chchiye", "chiye", "chahie", "chaiye": typed fast on a phone, all mean "chahiye".
+# Needs an i or y, so the number word "chhe" (six) is left alone.
+_WANT_TYPO = re.compile(r"(?<![a-z])ch(?:c?h)?a{0,2}h?(?:iy|i|y)e+(?![a-z])", re.IGNORECASE)
+
+
+def normalise_want(text: str) -> str:
+    return _WANT_TYPO.sub("chahiye", text)
+
+
 def normalise_numbers(text: str) -> str:
-    plain = text.translate(_DEVANAGARI_DIGITS)
+    plain = normalise_want(text).translate(_DEVANAGARI_DIGITS)
     plain = re.sub(r"(?<=\d),(?=\d)", "", plain)
     for pattern in _VARIETY:
         plain = pattern.sub(" ", plain)

@@ -1,6 +1,7 @@
 """Chat turns. The parser proposes a structure. This module decides whether it is real."""
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
 
@@ -8,17 +9,19 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.constants import (
+    LISTING_ACTIVE,
     PRICE_HIGH,
     PRICE_LOW,
 )
 from app.core.errors import CatalogueError, GramikError, InsufficientStockError
-from app.database.models import Listing, Message, Order, OrderAllocation, Vendor
+from app.database.models import Cluster, Listing, Message, Order, OrderAllocation, Vendor
 from app.intelligence.lexicon import LOCATION_ALIASES, resolve_location, resolve_product
 from app.intelligence.parser import extract_message
 from app.intelligence.reader import read_turn
 from app.intelligence.schemas import ExtractedItem
 from app.intelligence.units import default_bag_kg, price_per_kg, quantity_to_kg
 from app.services.format import inr, money, plain_decimal, quantity_text
+from app.services.geo import distance_km
 from app.services.inventory import (
     active_listings_for_vendor,
     confirm_purchase,
@@ -31,6 +34,13 @@ from app.services.inventory import (
     visible_listings,
 )
 from app.services.matching import match_product
+from app.services.places import (
+    coordinates,
+    find_district,
+    find_districts,
+    is_market,
+    nearest_market,
+)
 from app.services.pricing import classify_price, peer_prices, suggestion_line
 
 YES_WORDS = {
@@ -87,6 +97,10 @@ def handle_message(session: Session, speaker: Speaker, text: str) -> str:
     history = _history(session, speaker.phone)
     context = None if pending is None else (pending.reply_text or None)
     read = read_turn(cleaned, context=context, history=history)
+    read.extraction.language = _reply_language(
+        session, speaker.phone, cleaned, read.extraction.language
+    )
+    _settle_place(speaker, cleaned, read.extraction)
     if read.relevant:
         # Off-topic text borrows nothing from earlier turns.
         read.extraction = _carry_context(session, speaker.phone, read.extraction)
@@ -145,6 +159,10 @@ def handle_message(session: Session, speaker: Speaker, text: str) -> str:
             reply,
             None,
         )
+    browse = _browse_request(session, speaker.phone, cleaned, pending)
+    if browse is not None:
+        # Answer and leave an open question open: "20 bag" next still answers it.
+        return _catalogue(session, speaker, cleaned, browse, read.extraction.language)
     if pending is not None and pending.processing_status == "needs_input":
         if _answers_open_slot(pending.extracted_data or {}, read, cleaned):
             return _continue_slot(session, speaker, pending, cleaned, read)
@@ -194,6 +212,22 @@ def handle_message(session: Session, speaker: Speaker, text: str) -> str:
 
 def _start_listing(session: Session, speaker: Speaker, text: str, parsed) -> str:
     location = parsed.location or speaker.cluster_name
+    if location and resolve_location(location) is None and find_district(location):
+        # Stock is listed in a market; the reply names it (see _record).
+        location = nearest_market(find_district(location))[0]
+    if not location:
+        reply = _phrase("ask_listing_place", parsed.language)
+        return _record(
+            session,
+            speaker,
+            text,
+            "unknown",
+            parsed.language,
+            "completed",
+            "not_required",
+            reply,
+            None,
+        )
     items = [_serialise_item(item, location) for item in parsed.items] or [
         _serialise_item(ExtractedItem(), location)
     ]
@@ -210,7 +244,6 @@ def _start_listing(session: Session, speaker: Speaker, text: str, parsed) -> str
 def _advance_listing(session, speaker, text, draft, intent, language) -> str:
     assumptions: list[str] = []
     for item in draft["items"]:
-        _apply_defaults(item, assumptions)
         if intent in {"update_listing", "remove_listing"} and not item.get("product"):
             inferred = _infer_single_product(session, speaker, item)
             if inferred is None and _vendor_listing_count(session, speaker) > 1:
@@ -226,6 +259,12 @@ def _advance_listing(session, speaker, text, draft, intent, language) -> str:
                 return _record(
                     session, speaker, text, intent, language, "needs_input", "pending", reply, draft
                 )
+        if intent == "update_listing" and not _keep_listing_units(session, speaker, item):
+            # "rate 1300 kar do" with nothing listed yet: a new listing, so ask for the stock.
+            intent = draft["intent"] = "new_listing"
+        if item.get("price") and not item.get("price_unit") and default_bag_kg(item.get("product")):
+            item["price_unit"] = "bag"
+        _apply_defaults(item, assumptions)
         slot = _missing_slot(intent, item)
         if slot is not None:
             draft["slot"] = slot
@@ -485,7 +524,8 @@ def _continue_buy(session, speaker, pending: Message, text: str, draft: dict, re
         None,
     )
     desired = _desired_place(text)
-    if desired is not None and desired != current:
+    # "45/kg se kam hai lucknow me?" asks rates; it does not move the order.
+    if desired is not None and desired != current and not _is_price_question(text):
         for item in draft["items"]:
             item["location"] = desired
         # "120 kg chahiye, lucknow me": the quantity in the same line counts too.
@@ -493,7 +533,17 @@ def _continue_buy(session, speaker, pending: Message, text: str, draft: dict, re
         _close(pending, "completed", "not_required", "")
         if all(item.get("quantity") for item in draft["items"] if item.get("product")):
             return _offer_saved_items(session, speaker, text, draft["items"], language)
+        draft["slot"] = "quantity"
         reply = _buy_need_question(draft)
+        return _record(
+            session, speaker, text, "buy", language, "needs_input", "pending", reply, draft
+        )
+    if slot == "product" and fresh.intent == "price_check" and not _is_price_question(text):
+        # "Kya chahiye?" then "urea": the answer, not a rate question.
+        fresh.intent = "buy"
+    if slot == "location" and not _is_price_question(text):
+        _fill_buy_quantities(draft, text, fresh)
+        reply = _phrase("ask_place", language)
         return _record(
             session, speaker, text, "buy", language, "needs_input", "pending", reply, draft
         )
@@ -529,11 +579,21 @@ def _continue_buy(session, speaker, pending: Message, text: str, draft: dict, re
 
 
 def _start_buy(session, speaker, text, parsed, vendor: Vendor | None = None) -> str:
-    items = [
-        _serialise_item(item, parsed.location or speaker.cluster_name)
-        for item in parsed.items
-        if item.product
-    ]
+    place = parsed.location or speaker.cluster_name or None
+    items = [_serialise_item(item, place) for item in parsed.items if item.product]
+    if items and place is None:
+        # A new number: the bot does not know the district yet.
+        draft = {
+            "kind": "buy",
+            "intent": "buy",
+            "language": parsed.language,
+            "items": items,
+            "slot": "location",
+        }
+        reply = _phrase("ask_place", parsed.language)
+        return _record(
+            session, speaker, text, "buy", parsed.language, "needs_input", "pending", reply, draft
+        )
     if not items:
         reply = _phrase("ask_product_plain", parsed.language)
         draft = {
@@ -569,6 +629,19 @@ def _offer_saved_items(
     language: str,
     vendor: Vendor | None = None,
 ) -> str:
+    if any(not item.get("location") for item in items):
+        # Offers depend on distance, so the district comes first.
+        draft = {
+            "kind": "buy",
+            "intent": "buy",
+            "language": language,
+            "items": items,
+            "slot": "location",
+        }
+        reply = _phrase("ask_place", language)
+        return _record(
+            session, speaker, text, "buy", language, "needs_input", "pending", reply, draft
+        )
     if any(not item.get("quantity") for item in items):
         draft = {
             "kind": "buy",
@@ -599,7 +672,7 @@ def _offer_saved_items(
             blocks.append(_phrase("unknown_product", language).format(product=exc))
             continue
         if not deal["options"]:
-            blocks.append(_phrase("none", language).format(product=item["product"]))
+            blocks.append(_none_line(session, item["product"], language))
             continue
         if vendor is not None:
             deal = _only_vendor_deal(session, deal, vendor)
@@ -682,12 +755,14 @@ def _buy_need_question(draft: dict) -> str:
         bits.append(price)
     if place:
         bits.append(place)
+    if all(default_bag_kg(item["product"]) for item in waiting):
+        return f"{', '.join(bits)}. Kitne bag chahiye? Jaise: 20 bag"
     return f"{', '.join(bits)}. Kitna kg chahiye? Jaise: 100 kg"
 
 
 def _deal_from_item(session, item: dict, buyer_phone: str | None = None) -> dict:
     product = get_product(session, item["product"])
-    cluster = get_cluster(session, item["location"])
+    cluster = _buyer_origin(session, item["location"])
     package = Decimal(item["package_size_kg"]) if item.get("package_size_kg") else None
     unit = item.get("quantity_unit") or _default_unit(product.canonical_name)
     requested = quantity_to_kg(Decimal(item["quantity"]), unit, package, product.canonical_name)
@@ -827,10 +902,10 @@ def _price_check(session, speaker, text, parsed) -> str:
     for item in parsed.items:
         if item.product is None:
             continue
-        cluster_name = parsed.location or speaker.cluster_name
+        cluster_name = parsed.location or speaker.cluster_name or None
         try:
             product = get_product(session, item.product)
-            cluster = get_cluster(session, cluster_name)
+            cluster = _buyer_origin(session, cluster_name) if cluster_name else None
         except CatalogueError:
             blocks.append(_phrase("unknown_product", language).format(product=item.product))
             continue
@@ -851,6 +926,9 @@ def _price_check(session, speaker, text, parsed) -> str:
                 )
                 continue
             rows = under
+        if not rows and cluster is None:
+            blocks.append(_none_line(session, product.canonical_name, language))
+            continue
         if not rows:
             result = match_product(
                 session,
@@ -859,7 +937,7 @@ def _price_check(session, speaker, text, parsed) -> str:
                 requested_kg=Decimal("1"),
             )
             if result.nearest_cluster is None:
-                blocks.append(_phrase("none", language).format(product=product.canonical_name))
+                blocks.append(_none_line(session, product.canonical_name, language))
             else:
                 blocks.append(
                     _phrase("no_local", language).format(
@@ -870,10 +948,11 @@ def _price_check(session, speaker, text, parsed) -> str:
                     )
                 )
             continue
+        where = cluster.name if cluster is not None else "sab districts"
         if ceiling is not None:
-            lines = [f"{product.canonical_name} ₹{money(ceiling)}/kg se kam, {cluster.name}"]
+            lines = [f"{product.canonical_name} ₹{money(ceiling)}/kg se kam, {where}"]
         else:
-            lines = [f"{product.canonical_name} @ {cluster.name}"]
+            lines = [f"{product.canonical_name} @ {where}"]
         for listing in rows:
             flag = ""
             if listing.price_flag == PRICE_HIGH:
@@ -881,8 +960,11 @@ def _price_check(session, speaker, text, parsed) -> str:
             elif listing.price_flag == PRICE_LOW:
                 flag = " LOW"
             per_kg = money(listing.normalized_price_per_kg)
+            seller = listing.vendor.name
+            if cluster is None and listing.vendor.cluster is not None:
+                seller = f"{seller} ({listing.vendor.cluster.name})"
             lines.append(
-                f"{listing.vendor.name}, ₹{per_kg}/kg, "
+                f"{seller}, ₹{per_kg}/kg, "
                 f"₹{money(listing.price)}/{listing.price_unit}, "
                 f"{quantity_text(listing.quantity_available_kg, listing.package_size_kg)}{flag}"
             )
@@ -1425,6 +1507,195 @@ def _vendor_listing_count(session, speaker: Speaker) -> int:
     return len(_vendor_product_names(session, speaker))
 
 
+def _keep_listing_units(session, speaker: Speaker, item: dict) -> bool:
+    """ "DAP ka rate 1300 kar do" keeps the bag unit and size of the listing it changes.
+
+    False when this sender has no active listing of the product to change.
+    """
+    vendor = session.scalar(select(Vendor).where(Vendor.phone == speaker.phone))
+    if vendor is None or not item.get("product"):
+        return False
+    try:
+        product = get_product(session, item["product"])
+    except CatalogueError:
+        return False
+    existing = find_listing(session, vendor.id, product.id)
+    if existing is None or existing.status != LISTING_ACTIVE:
+        return False
+    if item.get("price") and not item.get("price_unit"):
+        item["price_unit"] = existing.price_unit
+    if item.get("price_unit") == "bag" and not item.get("package_size_kg"):
+        if existing.package_size_kg:
+            item["package_size_kg"] = format(existing.package_size_kg, "f")
+    return True
+
+
+def _reply_language(session, phone: str, text: str, detected: str) -> str:
+    """One or two words ("fertiliser?", "ok") say little; keep the language of the chat."""
+    if detected != "english" or len(re.findall(r"[A-Za-z]+", text)) > 2:
+        return detected
+    earlier = session.scalar(
+        select(Message.id).where(Message.sender_phone == phone, Message.original_message != "")
+    )
+    return detected if earlier is None else _last_language(session, phone)
+
+
+# ---------------------------------------------------------------- "what is on sale?"
+
+_CATEGORIES = {
+    "fertilizer": r"fertili[sz]ers?|\bkhaa?d\b|urvarak|खाद|उर्वरक",
+    "seed": r"\bbee?j\b|\bseeds?\b|बीज",
+    "crop_protection": r"\bdawai?\b|\bdavai?\b|pesticides?|keetnashak|दवा",
+}
+_CATEGORY_NAMES = {
+    "all": {"hinglish": "maal", "hindi": "माल", "english": "products"},
+    "fertilizer": {"hinglish": "khad", "hindi": "खाद", "english": "fertiliser"},
+    "seed": {"hinglish": "beej", "hindi": "बीज", "english": "seed"},
+    "crop_protection": {"hinglish": "dawai", "hindi": "दवा", "english": "crop protection"},
+}
+# "kya kya milta hai", "available hai?", "kaun sa maal hai": asks what is on sale.
+_BROWSE_RE = re.compile(
+    r"kya\s*kya|\bkya\s+(milta|milega|mil\s+raha|available|bik|saman|maal)\b"
+    r"|kaun\s*(kaun|sa)\s+(saman|maal|product)|\bavailable\s+(hai|h)\b"
+    r"|\bwhat\b.*\b(available|sell|selling|have)\b|क्या\s*क्या|क्या\s+मिल",
+    re.IGNORECASE,
+)
+# "mujhe khareedna hai", "lena hai", "chahiye": wants to buy, has not said what.
+_VAGUE_BUY_RE = re.compile(
+    r"\bkh(a|aa)?ree?d|\blena\s+hai\b|\bchahiye\b|\bbuy\b|खरीद|चाहिए",
+    re.IGNORECASE,
+)
+
+
+def _browse_request(session, phone: str, text: str, pending: Message | None) -> str | None:
+    """The category asked about ("all" for anything), or None for a normal message."""
+    if re.search(r"\d", text) or resolve_product(text) or _unknown_place(text):
+        return None
+    for category, pattern in _CATEGORIES.items():
+        if re.search(pattern, text, re.IGNORECASE):
+            return category
+    if _BROWSE_RE.search(text):
+        return "all"
+    if (
+        _VAGUE_BUY_RE.search(text)
+        and not _rejected_place(text)
+        and not _open_trade(pending)
+        and _previous_product(session, phone) is None
+    ):
+        return "all"
+    return None
+
+
+def _previous_product(session, phone: str) -> str | None:
+    """The product of the line just before, when it was a buy or a rate question.
+
+    "DAP ka rate?" then "chahiye mujhe" is a DAP buy. A listing or an older line is not.
+    """
+    row = session.scalar(
+        select(Message)
+        .where(Message.sender_phone == phone, Message.original_message != "")
+        .order_by(Message.id.desc())
+    )
+    if row is None or row.intent not in {"buy", "price_check"}:
+        return None
+    found = resolve_product(row.original_message or "")
+    if found:
+        return found
+    items = (row.extracted_data or {}).get("items") or []
+    return next((item["product"] for item in items if item.get("product")), None)
+
+
+def _open_trade(pending: Message | None) -> bool:
+    """An open buy or offer already names the product, so "chahiye" continues it."""
+    if pending is None:
+        return False
+    data = pending.extracted_data or {}
+    if data.get("kind") == "deal":
+        return True
+    return data.get("kind") == "buy" and any(item.get("product") for item in data.get("items", []))
+
+
+def _catalogue(session, speaker: Speaker, text: str, category: str, language: str) -> str:
+    place = _desired_place(text) or resolve_location(text) or speaker.cluster_name or None
+    rows = [
+        row
+        for row in visible_listings(session)
+        if (category == "all" or row.product.category == category)
+        and row.vendor.phone != speaker.phone
+    ]
+    names = _CATEGORY_NAMES[category]
+    what = names.get(language, names["hinglish"])
+    local = [row for row in rows if row.vendor.cluster and row.vendor.cluster.name == place]
+    if place is None and rows:
+        head = _phrase("catalogue_all", language)
+        lines = _catalogue_lines(rows, None, with_district=True)
+    elif local:
+        head = _phrase("catalogue_local", language)
+        lines = _catalogue_lines(local, None)
+    elif rows:
+        head = _phrase("catalogue_near", language)
+        lines = _catalogue_lines(rows, _buyer_origin(session, place))
+    else:
+        head = _phrase("catalogue_empty", language)
+        lines = []
+    head = head.format(place=place, what=what, What=what.capitalize())
+    example = (local or rows)[0].product.canonical_name if (local or rows) else "DAP"
+    ask = _phrase("catalogue_ask", language).format(example=example)
+    reply = "\n".join([head, *lines, ask])
+    # An open buy with no product yet, so a bare "urea" next is the answer.
+    draft = {
+        "kind": "buy",
+        "intent": "buy",
+        "language": language,
+        "items": [{"location": place}],
+        "slot": "product",
+    }
+    return _record(session, speaker, text, "buy", language, "needs_input", "pending", reply, draft)
+
+
+def _catalogue_lines(rows: list[Listing], origin, with_district: bool = False) -> list[str]:
+    """One line per product: the cheapest rate, or the nearest district when none is local."""
+    by_product: dict[str, list[Listing]] = {}
+    for row in rows:
+        by_product.setdefault(row.product.canonical_name, []).append(row)
+    lines = []
+    for name in sorted(by_product):
+        group = by_product[name]
+        if origin is None:
+            best = min(group, key=lambda row: row.normalized_price_per_kg)
+            sellers = len(group)
+            if with_district:
+                lines.append(
+                    f"• {name}: ₹{money(best.price)}/{best.price_unit} se "
+                    f"({best.vendor.cluster.name}), {sellers} vendor{'s' if sellers > 1 else ''}"
+                )
+                continue
+            lines.append(
+                f"• {name}: ₹{money(best.price)}/{best.price_unit} se, "
+                f"{sellers} vendor{'s' if sellers > 1 else ''}"
+            )
+            continue
+        best = min(
+            group,
+            key=lambda row: (distance_km(origin, row.vendor.cluster), row.normalized_price_per_kg),
+        )
+        km = round(distance_km(origin, best.vendor.cluster))
+        lines.append(
+            f"• {name}: ₹{money(best.price)}/{best.price_unit}, "
+            f"{best.vendor.cluster.name} ({km} km)"
+        )
+    return lines
+
+
+def _none_line(session, product: str, language: str) -> str:
+    """Nobody sells this product: say so, and name what is on the board."""
+    line = _phrase("none", language).format(product=product)
+    others = sorted({row.product.canonical_name for row in visible_listings(session)})
+    if others:
+        line = f"{line} {_phrase('on_board', language).format(products=', '.join(others))}"
+    return line
+
+
 def _serialise_item(item: ExtractedItem, location: str | None) -> dict:
     return {
         "product": item.product,
@@ -1595,7 +1866,7 @@ def _place_phrases(text: str) -> list[str]:
 
 def _unknown_place(text: str) -> str | None:
     for token in _place_phrases(text):
-        if resolve_location(token) is None:
+        if resolve_location(token) is None and find_district(token) is None:
             return token
     return None
 
@@ -1617,7 +1888,72 @@ def _desired_place(text: str) -> str | None:
         canonical = resolve_location(token)
         if canonical is not None and canonical != rejected:
             return canonical
+    far = _far_district(text)
+    if far is not None:
+        return far[0]  # any UP district; distances are counted from it
+    district = find_district(text)
+    if district and is_market(district) and district != rejected:
+        if re.search(r"\bse\s+(hu|hoon|hun)\b|district|zila|jila", text, re.IGNORECASE):
+            return district  # "lucknow se hu"
     return None
+
+
+# (phone, district, market, km) for the message being handled, so its reply says why
+# the offers come from another district. One per thread, as Streamlit runs each in its own.
+_FAR: ContextVar[tuple[str, str, str, int] | None] = ContextVar("far", default=None)
+
+
+def _far_district(text: str) -> tuple[str, str, int] | None:
+    """A UP district with no market: (district, nearest market, km)."""
+    rejected = _rejected_place(text)
+    for district in find_districts(text):
+        if is_market(district) or district == rejected:
+            continue
+        market, km = nearest_market(district)
+        return district, market, km
+    return None
+
+
+def _buyer_origin(session, name: str) -> Cluster:
+    """Where a buyer's freight is counted from: a market, or any UP district.
+
+    A district without a market is a plain object with its coordinates, never saved:
+    matching only needs a name and a position.
+    """
+    market = resolve_location(name)
+    if market is not None:
+        return get_cluster(session, market)
+    district = find_district(name)
+    if district is None:
+        raise CatalogueError(name)
+    lat, lon = coordinates(district)
+    return Cluster(
+        name=district,
+        district=district,
+        state="Uttar Pradesh",
+        latitude=Decimal(str(lat)),
+        longitude=Decimal(str(lon)),
+    )
+
+
+def _settle_place(speaker: Speaker, text: str, parsed) -> None:
+    """The place named in the message wins over the saved district.
+
+    Any UP district counts ("mau se hu"). A buyer's distances are measured from it; a
+    seller's stock goes to the nearest market (see _start_listing). A place the model
+    returned that is not a UP district is dropped.
+    """
+    _FAR.set(None)
+    far = _far_district(text)
+    if far is not None:
+        district, market, km = far
+        parsed.location = district
+        _FAR.set((speaker.phone, district, market, km))  # said only if they are listing
+        return
+    if parsed.location and resolve_location(parsed.location) is None:
+        parsed.location = find_district(parsed.location)
+    if parsed.location is None:
+        parsed.location = _desired_place(text)
 
 
 def _is_price_question(text: str) -> bool:
@@ -1733,6 +2069,12 @@ def _record(
     listing_id: int | None = None,
     order_id: int | None = None,
 ) -> str:
+    far = _FAR.get()
+    if far is not None and far[0] == speaker.phone:
+        _FAR.set(None)
+        if intent in _LISTING_INTENTS:
+            note = _phrase("far_listing", language)
+            reply = f"{note.format(district=far[1], market=far[2], km=far[3])}\n{reply}"
     session.add(
         Message(
             original_message=text,
@@ -1902,9 +2244,58 @@ PHRASES = {
         "hinglish": "{product} catalogue me nahi hai.",
     },
     "none": {
-        "english": "No {product} listing in any cluster.",
-        "hindi": "{product} किसी क्लस्टर में नहीं है.",
-        "hinglish": "{product} kisi cluster me nahi hai.",
+        "english": "Nobody is selling {product} right now.",
+        "hindi": "अभी कोई {product} नहीं बेच रहा.",
+        "hinglish": "Abhi koi {product} nahi bech raha.",
+    },
+    "far_listing": {
+        "english": (
+            "{district} is not a market yet. Listing it in the nearest one, {market} (~{km} km)."
+        ),
+        "hindi": "{district} अभी मंडी नहीं है. लिस्टिंग सबसे पास {market} (~{km} km) में लगेगी.",
+        "hinglish": (
+            "{district} abhi market nahi hai. Listing sabse paas {market} (~{km} km) me lagegi."
+        ),
+    },
+    "ask_place": {
+        "english": "Which district are you in? Example: Mau",
+        "hindi": "आप किस जिले से हो? जैसे: मऊ",
+        "hinglish": "Aap kis district se ho? Jaise: Mau, Lucknow",
+    },
+    "ask_listing_place": {
+        "english": "Which district is the stock in? Example: DAP 1350 me 40 bag hai, Lucknow",
+        "hindi": "माल किस जिले में है? जैसे: DAP 1350 में 40 बैग है, लखनऊ",
+        "hinglish": "Maal kis district me hai? Jaise: DAP 1350 me 40 bag hai, Lucknow",
+    },
+    "on_board": {
+        "english": "On the board: {products}.",
+        "hindi": "बोर्ड पर है: {products}.",
+        "hinglish": "Board pe hai: {products}.",
+    },
+    "catalogue_local": {
+        "english": "{What} on sale in {place}:",
+        "hindi": "{place} में अभी यह {what} मिल रहा है:",
+        "hinglish": "{place} me abhi yeh {what} mil raha hai:",
+    },
+    "catalogue_all": {
+        "english": "{What} on sale now. Tell me your district for the nearest:",
+        "hindi": "अभी यह {what} मिल रहा है. सबसे पास के लिए अपना जिला बताओ:",
+        "hinglish": "Abhi yeh {what} mil raha hai. Sabse paas ke liye apna district batao:",
+    },
+    "catalogue_near": {
+        "english": "No {what} in {place} right now. Nearest:",
+        "hindi": "{place} में अभी {what} नहीं है. सबसे पास:",
+        "hinglish": "{place} me abhi {what} nahi hai. Sabse paas:",
+    },
+    "catalogue_empty": {
+        "english": "No {what} on sale right now.",
+        "hindi": "अभी कोई {what} नहीं बिक रहा.",
+        "hinglish": "Abhi koi {what} nahi bik raha.",
+    },
+    "catalogue_ask": {
+        "english": "What do you need? Example: {example} 20 bag chahiye",
+        "hindi": "क्या चाहिए? जैसे: {example} 20 बैग चाहिए",
+        "hinglish": "Kya chahiye? Jaise: {example} 20 bag chahiye",
     },
     "no_local": {
         "english": "No {product} in {cluster}. Nearest: {nearest} ({km} km).",

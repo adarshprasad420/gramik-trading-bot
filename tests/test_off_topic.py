@@ -93,10 +93,10 @@ def test_ordinary_words_are_not_read_as_districts(session, text):
     assert "board pe nahi hai. Districts" not in reply
 
 
-def test_a_real_unknown_district_is_still_named(session):
+def test_a_place_outside_up_is_still_named(session):
     buyer = Speaker(name="Sunil", phone="9811111111", cluster_name="Lucknow")
-    reply = handle_message(session, buyer, "deoriya me dap chahiye")
-    assert "deoriya board pe nahi hai" in reply.casefold()
+    reply = handle_message(session, buyer, "patna me dap chahiye")
+    assert "patna board pe nahi hai" in reply.casefold()
 
 
 def test_off_topic_product_word_is_not_carried_into_the_next_buy(session, monkeypatch):
