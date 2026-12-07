@@ -14,7 +14,7 @@ Sender name is usually not in the text; the WhatsApp profile supplies it.
 | Reader | Set | Messages | Fully correct | Intent | Location | Name | Product | Price | Stock |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | rules | dev | 61 | **100%** | 100% | 100% | 100% | 100% | 100% | 100% |
-| rules | holdout | 40 | **60%** | 78% | 100% | 98% | 100% | 89% | 86% |
+| rules, after fixes (first run: 60%) | holdout | 40 | **62%** | 78% | 100% | 98% | 100% | 89% | 89% |
 | rules, after fixes made from its misses (first run: 48%) | blind2 | 40 | **62%** | 85% | 100% | 90% | 98% | 84% | 77% |
 | **rules, first and only run** | **blind3** | 40 | **57%** | 85% | 98% | 92% | 100% | 81% | 81% |
 | llm (openai/gpt-oss-120b), prompt tuned on its misses | holdout | 40 | **82%** | 95% | 95% | 98% | 100% | 100% | 95% |

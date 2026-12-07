@@ -45,7 +45,7 @@ Payment terms: cash, or credit in days. A lower rate on 30-day credit is not the
 
 ## LLM or rules, and the cost
 
-LLM first, because messy language is the hard part. On 40 blind messages the rules got 60% fully right and the LLM got 80%, with every product and price right. Rules break on wordings nobody wrote a rule for ("2 hz bori"). If there is no key or the call fails, the rule parser answers instead. A message is about 1,200 input and 150 output tokens. On `gpt-4o-mini` that is about $0.27 per 1,000 messages. The demo uses Groq's free `gpt-oss-120b`, about 150 messages a day.
+LLM first, because messy language is the hard part. On 40 blind messages scored once, the rules got 57% fully right and the LLM 88%, with every product right. Rules break on wordings nobody wrote a rule for ("2 hz bori"). If there is no key or the call fails, the rule parser answers instead. A message is about 1,600 input tokens (instructions plus the last 5 turns) and 150 output. On `gpt-4o-mini` that is about $0.33 per 1,000 messages. The demo uses Groq's free `gpt-oss-120b`: about 100 messages a day and 4 a minute.
 
 ## Price suggestion
 

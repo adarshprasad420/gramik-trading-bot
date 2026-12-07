@@ -96,3 +96,25 @@ def test_rate_change_after_removal_is_a_new_listing(session):
     handle_message(session, RAMESH, "haan")
     reply = handle_message(session, RAMESH, "DAP ka rate 1300 kar do")
     assert "Kitna stock" in reply
+
+
+def test_numbers_and_units_alone_keep_the_hinglish_chat(session):
+    handle_message(session, RAMESH, "SSP 510 me 12 bag hai")
+    handle_message(session, RAMESH, "nahi")
+    reply = handle_message(session, RAMESH, "DAP 27 rs kilo 100 bag")
+    assert "Sahi hai?" in reply
+    assert "Is this correct" not in reply
+
+
+def test_an_english_sentence_still_gets_english(session):
+    handle_message(session, RAMESH, "SSP 510 me 12 bag hai")
+    handle_message(session, RAMESH, "nahi")
+    reply = handle_message(session, RAMESH, "I have 100 bags of urea at 270 per bag")
+    assert "Is this correct?" in reply
+
+
+def test_rate_answer_that_also_gives_the_stock(session):
+    newcomer = Speaker(name="Nandan", phone="9000000003", cluster_name="Lucknow")
+    assert "Rate kya hai" in handle_message(session, newcomer, "DAP hai")
+    reply = handle_message(session, newcomer, "1350 me 100 bag")
+    assert "₹1350/bag, 100 bag" in reply and "Sahi hai?" in reply

@@ -400,10 +400,13 @@ def _continue_slot(session, speaker, pending: Message, text: str, read=None) -> 
                 session, speaker, text, intent, language, "needs_input", "pending", reply, draft
             )
         target = next(item for item in draft["items"] if _missing_slot(intent, item) == slot)
-        if slot == "quantity":
+        # "Rate kya hai?" answered with "1350 me 100 bag" gives the stock too: keep both.
+        both = found.price is not None and found.quantity is not None
+        both = both and found.price != found.quantity
+        if slot == "quantity" or (both and not target.get("quantity")):
             target["quantity"] = format(found.quantity, "f")
             target["quantity_unit"] = found.quantity_unit
-        if slot == "price":
+        if slot == "price" or (both and not target.get("price")):
             target["price"] = format(found.price, "f")
             target["price_unit"] = found.price_unit or target.get("price_unit")
             if found.package_size_kg is not None:
@@ -1534,13 +1537,26 @@ def _keep_listing_units(session, speaker: Speaker, item: dict) -> bool:
 
 
 def _reply_language(session, phone: str, text: str, detected: str) -> str:
-    """One or two words ("fertiliser?", "ok") say little; keep the language of the chat."""
-    if detected != "english" or len(re.findall(r"[A-Za-z]+", text)) > 2:
+    """One or two words ("fertiliser?", "ok") say little; keep the language of the chat.
+
+    So do product names, numbers and units alone ("DAP 27 rs kilo 100 bag"): with no English
+    word like "have" or "need", a Hinglish chat stays Hinglish.
+    """
+    words = re.findall(r"[a-z]+", text.casefold())
+    if detected != "english" or (len(words) > 2 and set(words) & _ENGLISH_WORDS):
         return detected
     earlier = session.scalar(
         select(Message.id).where(Message.sender_phone == phone, Message.original_message != "")
     )
     return detected if earlier is None else _last_language(session, phone)
+
+
+_ENGLISH_WORDS = {
+    "i", "we", "my", "have", "has", "need", "needs", "want", "the", "of", "is", "are", "for",
+    "with", "and", "to", "please", "pls", "looking", "sell", "selling", "buy", "buying", "can",
+    "do", "what", "how", "much", "any", "anyone", "yes", "change", "remove", "delete", "sold",
+    "left", "rupees",
+}  # fmt: skip
 
 
 # ---------------------------------------------------------------- "what is on sale?"

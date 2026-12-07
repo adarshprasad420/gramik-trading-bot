@@ -9,7 +9,8 @@ Gramik does not hold inventory. The bot should not favour a vendor except throug
 Python 3.12.
 
 ```bash
-cd ~/Documents/gramin_assignment
+git clone https://github.com/adarshprasad420/gramik-trading-bot.git
+cd gramik-trading-bot
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
@@ -19,15 +20,16 @@ python -m app.intelligence.evaluate --no-write
 streamlit run streamlit_app.py
 ```
 
-Open the local URL Streamlit prints. The demo database is created at `data/gramik.db` on first launch. **Reset demo data** in the sidebar rebuilds it.
+Open the local URL Streamlit prints. The demo database is created at `data/gramik.db` on first launch. **Reset demo data** in the sidebar rebuilds it. Pick a person in the sidebar; **Chat**, **Rate board** and **Deals** at the top switch the view.
+
+Groq's free plan allows about 8,000 tokens a minute, roughly four messages. Faster than that, the bot answers from the rule parser for that message (the terminal prints `LLM unavailable; using rules`).
 
 ## What to click for the three-minute recording
 
-1. Persona **Ramesh (vendor, Barabanki)**. Send `SSP 510 me 12 bag hai`, then `haan`. The Sitapur/Barabanki board gains one SSP row. Send `SSP ka rate 490 kar do`, then `haan`. The same row changes. Send `SSP khatam, hata do`, then `haan`. It leaves the board.
-2. Persona **Sunil (buyer, Lucknow)**. Send `DAP 250 bag chahiye`. Nobody has 250 bags, so the bot shows the best three offers by landed cost (price plus freight, shown as "bhaada") and proposes a split: Imran 80 bag + Ramesh 170 bag, kul ₹3,35,900. Phone numbers are hidden. Send `haan` (or `1`, `2`, `3` to take one vendor). Stock falls and both phone numbers appear. Switch to persona **Imran (vendor, Lucknow)**: the bot has told him who bought, how much, the value, and the stock left.
-3. Persona **Geeta (buyer, Hardoi)**. Send `DAP 10 bag chahiye`. Hardoi has no DAP. The reply names Lucknow as the nearest cluster that does. Send `Paddy seed 10 bag chahiye`. Nobody has it.
-
-4. Persona **New buyer, any district** (no saved district, like a new WhatsApp number). Send `DAP 30 bag chahiye`. The bot asks `Aap kis district se ho?`. Reply `mau se hu`. Mau has no market, so the reply names the nearest district with stock and ranks offers by landed cost, with every distance counted from Mau.
+1. **Ramesh, selling in Barabanki**. Send `SSP 510 me 12 bag hai`, then `haan`. **Rate board** gains one SSP row in Barabanki. Send `SSP ka rate 490 kar do`, then `haan`. The same row changes. Send `SSP khatam, hata do`, then `haan`. It leaves the board.
+2. **Sunil, buying in Lucknow**. Send `DAP 250 bag chahiye`. Nobody has 250 bags, so the bot shows the best three offers by landed cost (price plus freight, shown as "bhaada") and proposes a split: Imran 80 bag + Ramesh 170 bag, kul ₹3,35,900. Phone numbers are hidden. Send `haan` (or `1`, `2`, `3` to take one vendor). Stock falls and both phone numbers appear. Switch to **Imran, selling in Lucknow**: the bot has told him who bought, how much, the value, and the stock left.
+3. **Geeta, buying in Hardoi**. Send `DAP 10 bag chahiye`. Hardoi has no DAP. The reply says so and names Lucknow as the nearest cluster that does. Send `nahi`, then `Paddy seed 10 bag chahiye`. Nobody sells it, and the reply lists what is on the board.
+4. **New buyer, any district** (no saved district, like a new WhatsApp number). Send `DAP 30 bag chahiye`. The bot asks `Aap kis district se ho?`. Reply `mau se hu`. Mau has no market, so the reply names the nearest district with stock and ranks offers by landed cost, with every distance counted from Mau.
 
 `nahi` publishes nothing.
 
