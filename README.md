@@ -50,7 +50,7 @@ Groq's free plan allows about 8,000 tokens a minute, roughly four messages. Fast
 
 Every chat line goes through three steps: **the LLM reads, code checks, the person confirms.**
 
-1. **Read.** `app/intelligence/reader.py` sends the message to an OpenAI-compatible chat API (`GRAMIK_LLM_API_KEY`, `GRAMIK_LLM_BASE_URL`, `GRAMIK_LLM_MODEL`). The model returns JSON: relevant or not, intent, language, district, and per product the price, quantity and units exactly as written. It also drops greetings and off-topic chat, says which numbered offer a buyer picked, and spots questions about a deal already made. The last 5 turns of the chat go with every message, so "2 wala" or a vendor's name refer to the offers just shown. If there is no key, the call fails twice (at most a 2 second wait), or the daily quota is used up, the rule parser (`parser.py`) returns the same structure.
+1. **Read.** `app/intelligence/reader.py` sends the message to an OpenAI-compatible chat API (`GRAMIK_LLM_API_KEY`, `GRAMIK_LLM_BASE_URL`, `GRAMIK_LLM_MODEL`). The model returns JSON: relevant or not, intent, language, district, and per product the price, quantity and units exactly as written. Greetings and off-topic questions get a one-line answer and then "Kuch bechna ya kharidna hai?" (with the rules only, just the second part). It also says which numbered offer a buyer picked, and spots questions about a deal already made. The last 5 turns of the chat go with every message, so "2 wala" or a vendor's name refer to the offers just shown. If there is no key, the call fails twice (at most a 2 second wait), or the daily quota is used up, the rule parser (`parser.py`) returns the same structure.
 2. **Check.** Code, not the model, decides what is real. Every price, quantity and bag size the model returns must appear as a number in the message, or it is dropped and the bot asks for it. Units the model left empty are taken from the rule parser. Products must be in the catalogue. Unit conversion to ₹/kg and kg happens in `units.py`.
 3. **Confirm.** The bot reads the listing or deal back and only `Haan` writes. `app/services` is the only code that changes the database.
 
@@ -66,7 +66,8 @@ A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rat
 - The sender's name and phone come from the chat profile. In production that is the WhatsApp account. The message text rarely contains them.
 - One current listing row per vendor per product. An update rewrites that row. Old wording stays in the `messages` table.
 - If someone says "bag" and not the kilogram size, DAP is 50 kg, urea is 45 kg, and the bot repeats that before it asks for `Haan`.
-- Listings expire after 7 days.
+- Listings expire after 7 days. A listing whose stock is all sold leaves the board; the vendor gets "Bacha stock: 0" and can post the same product again.
+- The reply language follows the message. A one-word or numbers-only message keeps the language most of the last five messages were in.
 - Fertiliser is sold in whole bags. A buyer's "35 kg" of DAP becomes 1 bag (50 kg), and the reply says so. A bare number in a buy ("DAP 500 chahiye") means bags.
 - Two quick "haan"s for the same offer confirm it once: the offer is claimed in one database step before stock is cut.
 - Freight is ₹0.004 per kg per km between district headquarters (`FREIGHT_RS_PER_KG_KM`).

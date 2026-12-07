@@ -101,6 +101,9 @@ def handle_message(session: Session, speaker: Speaker, text: str) -> str:
         session, speaker.phone, cleaned, read.extraction.language
     )
     _settle_place(speaker, cleaned, read.extraction)
+    if pending is not None and pending.extracted_data:
+        # "Which product?" asked in English, answered in Hinglish: reply in Hinglish.
+        pending.extracted_data = {**pending.extracted_data, "language": read.extraction.language}
     if read.relevant:
         # Off-topic text borrows nothing from earlier turns.
         read.extraction = _carry_context(session, speaker.phone, read.extraction)
@@ -856,16 +859,20 @@ def _apply_deal(session, speaker, draft: dict, option_index: int | None) -> tupl
         offer = draft["options"][option_index]
         listing_qty = _listing_quantity(session, offer["listing_id"])
         take = min(listing_qty, Decimal(draft["requested_kg"]))
+        # The buyer rarely writes the bag size; the vendor's listing has it ("150 bag", not kg).
+        listing = session.get(Listing, offer["listing_id"])
+        package = (
+            Decimal(draft["package_size_kg"])
+            if draft.get("package_size_kg")
+            else (listing.package_size_kg if listing is not None else None)
+        )
         legs = [
             {
                 "listing_id": offer["listing_id"],
                 "vendor": offer["vendor"],
                 "phone": offer["phone"],
                 "quantity_kg": format(take, "f"),
-                "label": quantity_text(
-                    take,
-                    Decimal(draft["package_size_kg"]) if draft.get("package_size_kg") else None,
-                ),
+                "label": quantity_text(take, package),
                 "per_kg": offer.get("per_kg"),
             }
         ]
@@ -1073,12 +1080,20 @@ def _notify_vendor(session, buyer: Speaker, product: str, leg: dict, order_id: i
 
 
 def _last_language(session, phone: str) -> str:
-    row = session.scalar(
-        select(Message)
+    """The language most of the last 5 messages were in. A tie goes to Hinglish, then Hindi:
+    the users are UP retailers. One English question in a Hinglish chat does not turn the
+    next "buy" into English.
+    """
+    recent = session.scalars(
+        select(Message.language)
         .where(Message.sender_phone == phone, Message.original_message != "")
         .order_by(Message.id.desc())
-    )
-    return row.language if row is not None else "hinglish"
+        .limit(5)
+    ).all()
+    if not recent:
+        return "hinglish"
+    order = ["english", "hindi", "hinglish"]  # later wins a tie
+    return max(recent, key=lambda language: (recent.count(language), order.index(language)))
 
 
 def _resolved_numbers(item: dict, existing):
@@ -1344,6 +1359,8 @@ def _deal_status(session, speaker, text, language, named, pending) -> str:
         }
         if offered:
             reply = f"{reply} {_phrase('number_after_haan', language)}"
+    elif (asked := _asked_name(text)) is not None:
+        reply = _phrase("unknown_trader", language).format(name=asked)
     else:
         reply = _phrase("no_deals", language)
     # Stored as "unknown" so it lends no product to the next line. The open question stays
@@ -1351,6 +1368,25 @@ def _deal_status(session, speaker, text, language, named, pending) -> str:
     return _record(
         session, speaker, text, "unknown", language, "completed", "not_required", reply, None
     )
+
+
+# "monu ka number", "raju ka contact do", "lucky's number": a name the board does not know.
+_ASKED_NAME_RE = re.compile(
+    r"\b([a-z]{3,})(?:\s+(?:ka|ki|ke|da)|'s)\s+(?:number|no\b|nmbr|nambar|contact|phone|mobile)",
+    re.IGNORECASE,
+)
+_NOT_NAMES = {"vendor", "seller", "buyer", "uska", "unka", "iska", "inka", "mera", "apna", "bhai",
+              "dealer", "party", "wale", "wala", "the", "your", "their", "his", "her"}  # fmt: skip
+
+
+def _asked_name(text: str) -> str | None:
+    match = _ASKED_NAME_RE.search(text)
+    if match is None:
+        return None
+    word = match.group(1)
+    if word.casefold() in _NOT_NAMES or resolve_product(word):
+        return None
+    return word.capitalize()
 
 
 def _deal_line(row: OrderAllocation, phone: str) -> str:
@@ -1596,6 +1632,14 @@ def _browse_request(session, phone: str, text: str, pending: Message | None) -> 
     if _BROWSE_RE.search(text):
         return "all"
     if (
+        find_district(text)
+        and (_asks_for_product(pending) or _AVAILABLE_RE.search(text))
+        and not _open_trade(pending)
+        and _previous_product(session, phone) is None
+    ):
+        # After the list of what is on sale: "lucknow me mil jaayega?" asks for Lucknow's list.
+        return "all"
+    if (
         _VAGUE_BUY_RE.search(text)
         and not _rejected_place(text)
         and not _open_trade(pending)
@@ -1622,6 +1666,21 @@ def _previous_product(session, phone: str) -> str | None:
         return found
     items = (row.extracted_data or {}).get("items") or []
     return next((item["product"] for item in items if item.get("product")), None)
+
+
+_AVAILABLE_RE = re.compile(
+    r"\bmil(?:ta|ti|te|ega|egi|enge|\s+ja\w*|\s+jayega)?\b|\bavailable\b|\bavl\b"
+    r"|\b(?:hai|h)\s+kya\b|मिल|उपलब्ध",
+    re.IGNORECASE,
+)
+
+
+def _asks_for_product(pending: Message | None) -> bool:
+    """The open question is "what do you need?": a buy with no product yet."""
+    if pending is None or pending.processing_status != "needs_input":
+        return False
+    data = pending.extracted_data or {}
+    return data.get("kind") == "buy" and not any(i.get("product") for i in data.get("items", []))
 
 
 def _open_trade(pending: Message | None) -> bool:
@@ -2361,6 +2420,15 @@ PHRASES = {
         "hindi": "{name} के साथ कोई पक्का सौदा नहीं है. नंबर सौदा पक्का होने पर मिलता है.",
         "hinglish": (
             "{name} ke saath koi pakka deal nahi hai. Number deal pakka hone par milta hai."
+        ),
+    },
+    "unknown_trader": {
+        "english": (
+            "There is no trader called {name} on the board. A number is shared only after a deal."
+        ),
+        "hindi": "{name} नाम का कोई व्यापारी बोर्ड पर नहीं है. नंबर सौदा पक्का होने पर मिलता है.",
+        "hinglish": (
+            "{name} naam ka koi vendor board pe nahi hai. Number deal pakka hone par milta hai."
         ),
     },
     "number_after_haan": {
