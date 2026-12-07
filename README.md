@@ -1,5 +1,7 @@
 # Gramik trading bot
 
+**Demo video (3 min):** https://drive.google.com/file/d/1NqeOG__FrNxpn6tx5GnSdD6SelIeikfr/view?usp=sharing
+
 A small prototype of the Gramik rate-board bot. Vendors and buyers type the way they do on WhatsApp. The bot reads the message, asks `Haan / Nahi`, and only then updates the board or cuts stock.
 
 Gramik does not hold inventory. The bot should not favour a vendor except through price, distance, and stock.
