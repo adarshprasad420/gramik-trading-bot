@@ -49,4 +49,4 @@ LLM first, because messy language is the hard part. On 40 blind messages scored 
 
 ## Price suggestion
 
-When the cluster has two other live prices for the product, the read-back shows their median in the vendor's unit. It is a suggestion; the vendor can still confirm their own rate.
+The read-back shows the median rate of the other sellers in the vendor's unit: from the cluster when it has two other live prices for the product, otherwise from every cluster. The vendor's own old rate is left out. It is a suggestion; the vendor can still confirm their own rate.
