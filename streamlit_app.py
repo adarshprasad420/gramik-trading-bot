@@ -15,7 +15,7 @@ from app.database.models import Listing, Message, Order, OrderAllocation, Vendor
 from app.database.session import init_db, reset_database, session_scope
 from app.services.chat import Speaker, handle_message
 from app.services.format import money, quantity_text
-from app.services.inventory import visible_listings
+from app.services.inventory import sold_out_listings, visible_listings
 
 # The demo people, by phone. Anyone added under "Someone else" joins the list once they
 # have sent a message, because their chat is in the database under their phone.
@@ -322,11 +322,17 @@ def _board() -> None:
     chosen = None if cluster == "All districts" else cluster
     with session_scope() as session:
         rows = [_board_row(listing) for listing in visible_listings(session, chosen)]
+        # Kept in view so a sold-out vendor does not seem to vanish after a deal.
+        rows += [
+            {**_board_row(listing), "Stock": "0 (sold out)", "Flag": ""}
+            for listing in sold_out_listings(session, chosen)
+        ]
     if not rows:
         st.info("Nothing is listed here right now.")
         return
     st.caption(
-        "Live listings. Stock falls when a deal is confirmed. "
+        "Live listings. Stock falls when a deal is confirmed; a vendor who sold everything "
+        "stays at the bottom as sold out until they post again. "
         "Flag = the rate is more than 25% away from other sellers in that district."
     )
     st.dataframe(rows, hide_index=True, width="stretch")

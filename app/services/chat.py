@@ -219,17 +219,27 @@ def _start_listing(session: Session, speaker: Speaker, text: str, parsed) -> str
         # Stock is listed in a market; the reply names it (see _record).
         location = nearest_market(find_district(location))[0]
     if not location:
+        # Keep the listing; the next message only has to name the district.
         reply = _phrase("ask_listing_place", parsed.language)
+        draft = {
+            "kind": "listing",
+            "intent": parsed.intent,
+            "language": parsed.language,
+            "items": [_serialise_item(item, None) for item in parsed.items]
+            or [_serialise_item(ExtractedItem(), None)],
+            "assumptions": [],
+            "slot": "location",
+        }
         return _record(
             session,
             speaker,
             text,
-            "unknown",
+            parsed.intent,
             parsed.language,
-            "completed",
-            "not_required",
+            "needs_input",
+            "pending",
             reply,
-            None,
+            draft,
         )
     items = [_serialise_item(item, location) for item in parsed.items] or [
         _serialise_item(ExtractedItem(), location)
@@ -242,6 +252,15 @@ def _start_listing(session: Session, speaker: Speaker, text: str, parsed) -> str
         "assumptions": [],
     }
     return _advance_listing(session, speaker, text, draft, parsed.intent, parsed.language)
+
+
+def _listing_place(text: str) -> str | None:
+    """The market a seller's stock is listed in: the named one, or the nearest to their district."""
+    market = resolve_location(text)
+    if market:
+        return market
+    district = find_district(text)
+    return nearest_market(district)[0] if district else None
 
 
 def _advance_listing(session, speaker, text, draft, intent, language) -> str:
@@ -368,6 +387,8 @@ def _answers_open_slot(draft: dict, read, text: str) -> bool:
     slot = draft.get("slot")
     if slot == "product":
         return any(item.product for item in read.extraction.items)
+    if slot == "location":
+        return _listing_place(text) is not None
     if re.search(r"\d", text):
         return True
     if slot == "price":
@@ -407,6 +428,11 @@ def _continue_slot(session, speaker, pending: Message, text: str, read=None) -> 
             if not item.get("product"):
                 item["product"] = product
                 break
+    elif slot == "location":
+        place = _listing_place(text)
+        for item in draft["items"]:
+            item["location"] = place
+        draft["slot"] = None
     else:
         product = draft["items"][0].get("product") or ""
         found = _model_slot(read, slot)

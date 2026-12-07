@@ -113,3 +113,16 @@ def test_rate_question_while_the_district_is_asked(session):
     reply = handle_message(session, GUEST, "DAP ka rate kya hai")
     assert "Aap kis district" not in reply
     assert "sab districts" in reply
+
+
+def test_new_seller_answering_the_district_keeps_the_listing(session):
+    handle_message(session, GUEST, "SSP 510 me 12 bag hai")
+    reply = handle_message(session, GUEST, "hardoi")
+    assert "SSP, 50 kg, ₹510/bag, 12 bag, Hardoi" in reply and "Sahi hai" in reply
+    assert "Lag gaya" in handle_message(session, GUEST, "haan")
+
+
+def test_new_seller_from_a_far_district_lists_in_the_nearest_market(session):
+    handle_message(session, GUEST, "SSP 510 me 12 bag hai")
+    reply = handle_message(session, GUEST, "mau me hai")
+    assert "Sultanpur" in reply and "Sahi hai" in reply

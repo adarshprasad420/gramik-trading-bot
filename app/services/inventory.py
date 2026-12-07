@@ -189,6 +189,30 @@ def visible_listings(session: Session, cluster_name: str | None = None) -> list[
     return session.scalars(query).all()
 
 
+def sold_out_listings(session: Session, cluster_name: str | None = None) -> list[Listing]:
+    """Live listings whose stock was all bought. Shown on the board, never offered to buyers."""
+    now = datetime.now(UTC)
+    query = (
+        select(Listing)
+        .join(Listing.vendor)
+        .join(Vendor.cluster)
+        .join(Listing.product)
+        .where(
+            Listing.status == LISTING_ACTIVE,
+            Listing.quantity_available_kg <= 0,
+            Listing.expires_at > now,
+        )
+        .options(
+            selectinload(Listing.vendor).selectinload(Vendor.cluster),
+            selectinload(Listing.product),
+        )
+        .order_by(Product.canonical_name)
+    )
+    if cluster_name:
+        query = query.where(Cluster.name == cluster_name)
+    return session.scalars(query).all()
+
+
 def confirm_purchase(
     session: Session,
     *,

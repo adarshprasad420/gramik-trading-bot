@@ -262,3 +262,13 @@ def test_empty_cluster_names_the_nearest_and_unknown_product_has_nobody(session)
     assert "order cancel" in nowhere
     missing = handle_message(session, buyer, "Paddy seed 10 bag chahiye")
     assert "nahi" in missing.casefold() or "नहीं" in missing
+
+
+def test_sold_out_vendor_stays_on_the_board_but_is_never_offered(session):
+    from app.services.inventory import sold_out_listings
+
+    buyer = Speaker(name="Sunil", phone="9811111111", cluster_name="Lucknow")
+    handle_message(session, buyer, "DAP 250 bag chahiye")
+    handle_message(session, buyer, "haan")
+    assert [row.vendor.name for row in sold_out_listings(session)] == ["Imran Ali"]
+    assert "Imran" not in handle_message(session, buyer, "DAP 10 bag chahiye")
