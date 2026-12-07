@@ -73,7 +73,8 @@ A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rat
 - Two quick "haan"s for the same offer confirm it once: the offer is claimed in one database step before stock is cut.
 - Freight is ₹0.004 per kg per km between district headquarters (`FREIGHT_RS_PER_KG_KM`).
 - Prices in the test data follow the real market: urea about ₹266 per 45 kg bag (government fixed), DAP about ₹1,350 per 50 kg bag.
-- A price is flagged when it is more than 25% away from the median ₹/kg of at least two other active listings for the same product in the same cluster.
+- A price is flagged when it is more than 25% away from the median ₹/kg of at least two other active listings for the same product in the same cluster. A seller with fewer than two rivals in their cluster is compared with every cluster, so a lone ₹40/kg DAP seller is still flagged.
+- One listing per seller per product. Listing a product again says it replaces the old one; "more", "extra" or "aur 20 bag" adds the bags to it instead.
 - The buyer sees the vendor's name and district before confirming, and the phone number only after `Haan`.
 - Money and stock use `Decimal`. Stock is stored in kilograms. The original price unit is kept.
 

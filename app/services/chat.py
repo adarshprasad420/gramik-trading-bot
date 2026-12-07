@@ -244,6 +244,9 @@ def _start_listing(session: Session, speaker: Speaker, text: str, parsed) -> str
     items = [_serialise_item(item, location) for item in parsed.items] or [
         _serialise_item(ExtractedItem(), location)
     ]
+    if _ADD_STOCK_RE.search(text):
+        for item in items:
+            item["add"] = True
     draft = {
         "kind": "listing",
         "intent": parsed.intent,
@@ -307,15 +310,72 @@ def _advance_listing(session, speaker, text, draft, intent, language) -> str:
                 session, speaker, text, intent, language, "completed", "not_required", reply, None
             )
         draft["items"] = mine
-    warning = _warning(session, draft, language)
-    suggestion = _suggestion(session, draft)
+    warning = _warning(session, speaker, draft, language)
+    suggestion = _suggestion(session, speaker, draft)
+    already = _already_listed(session, speaker, draft, intent, language)
     echo = _listing_echo(draft["items"])
-    extra = " ".join(part for part in [warning, suggestion, *assumptions] if part)
+    extra = " ".join(part for part in [already, warning, suggestion, *assumptions] if part)
     reply = echo if not extra else f"{echo}\n{extra}"
     reply = f"{reply}\n{_phrase('confirm', language)}"
     return _record(
         session, speaker, text, intent, language, "awaiting_confirmation", "pending", reply, draft
     )
+
+
+# "more DAP 100 bag", "50 bag extra", "aur 20 bag": stock added to what is listed.
+_ADD_STOCK_RE = re.compile(
+    r"\b(?:more|extra|add|added|adding|jodo|jod\s*do)\b|\baur\s+\d|और\s*\d|जोड़",
+    re.IGNORECASE,
+)
+
+
+def _already_listed(session, speaker, draft: dict, intent: str, language: str) -> str | None:
+    """Say what a Haan does to the listing this seller already has for the product.
+
+    A seller holds one listing per product, so "DAP 40/kg 100 bag" from someone with DAP on
+    the board replaces it; with "more" or "extra" the bags are added to it.
+    """
+    if intent == "remove_listing":
+        return None
+    vendor = session.scalar(select(Vendor).where(Vendor.phone == speaker.phone))
+    if vendor is None:
+        return None
+    lines = []
+    for item in draft["items"]:
+        try:
+            product = get_product(session, item.get("product") or "")
+        except CatalogueError:
+            continue
+        existing = find_listing(session, vendor.id, product.id)
+        if existing is None or existing.status != LISTING_ACTIVE:
+            item.pop("add", None)
+            continue
+        before = (
+            f"₹{money(existing.price)}/{existing.price_unit}, "
+            f"{quantity_text(existing.quantity_available_kg, existing.package_size_kg)}"
+        )
+        if item.get("add") and item.get("quantity"):
+            package = existing.package_size_kg or default_bag_kg(item.get("product"))
+            if item.get("package_size_kg"):
+                package = Decimal(item["package_size_kg"])
+            added = quantity_to_kg(
+                Decimal(item["quantity"]), item.get("quantity_unit"), package, item.get("product")
+            )
+            if added is not None:
+                total = quantity_text(existing.quantity_available_kg + added, package)
+                item["total"] = total
+                lines.append(
+                    _phrase("adds_stock", language).format(
+                        product=item["product"], before=before, total=total
+                    )
+                )
+                continue
+        item.pop("add", None)
+        if intent == "new_listing":
+            lines.append(
+                _phrase("replaces", language).format(product=item["product"], before=before)
+            )
+    return " ".join(lines) or None
 
 
 def _has_listing(session, speaker, product_name: str | None) -> bool:
@@ -540,11 +600,13 @@ def _apply_listing(session, speaker, draft: dict) -> tuple[str, int | None]:
         if intent == "update_listing" and current is not None and current.cluster is not None:
             place = current.cluster.name
         vendor = ensure_vendor(session, name=speaker.name, phone=speaker.phone, cluster_name=place)
-        existing = None
-        if intent == "update_listing":
-            product = get_product(session, item["product"])
-            existing = find_listing(session, vendor.id, product.id)
+        product = get_product(session, item["product"])
+        existing = find_listing(session, vendor.id, product.id)
+        if existing is not None and existing.status != LISTING_ACTIVE:
+            existing = None
         price, price_unit, package, quantity_kg, keep_quantity = _resolved_numbers(item, existing)
+        if item.get("add") and existing is not None and quantity_kg is not None:
+            quantity_kg += existing.quantity_available_kg
         listing = save_listing(
             session,
             vendor,
@@ -1148,6 +1210,8 @@ def _resolved_numbers(item: dict, existing):
     package = Decimal(item["package_size_kg"]) if item.get("package_size_kg") else None
     if existing is not None and package is None:
         package = existing.package_size_kg
+    if package is None and item.get("quantity_unit") == "bag":
+        package = default_bag_kg(item.get("product"))  # so the board says "100 bag", not kg
     price_unit = item.get("price_unit")
     if price_unit is None and existing is not None:
         price_unit = existing.price_unit
@@ -1542,7 +1606,7 @@ def _missing_slot(intent: str, item: dict) -> str | None:
     return None
 
 
-def _warning(session, draft: dict, language: str) -> str | None:
+def _warning(session, speaker, draft: dict, language: str) -> str | None:
     if draft["intent"] != "new_listing" and draft["intent"] != "update_listing":
         return None
     item = draft["items"][0]
@@ -1559,7 +1623,8 @@ def _warning(session, draft: dict, language: str) -> str | None:
     )
     if per_kg is None:
         return None
-    flag = classify_price(per_kg, peer_prices(session, product.id, cluster.id, None))
+    own = _own_listing_id(session, speaker, product.id)
+    flag = classify_price(per_kg, peer_prices(session, product.id, cluster.id, own))
     if flag == PRICE_HIGH:
         return _phrase("high", language)
     if flag == PRICE_LOW:
@@ -1567,7 +1632,7 @@ def _warning(session, draft: dict, language: str) -> str | None:
     return None
 
 
-def _suggestion(session, draft: dict) -> str | None:
+def _suggestion(session, speaker, draft: dict) -> str | None:
     if draft["intent"] == "remove_listing":
         return None
     item = draft["items"][0]
@@ -1579,7 +1644,15 @@ def _suggestion(session, draft: dict) -> str | None:
     except CatalogueError:
         return None
     package = Decimal(item["package_size_kg"]) if item.get("package_size_kg") else None
-    return suggestion_line(session, product.id, cluster.id, item["price_unit"], package)
+    own = _own_listing_id(session, speaker, product.id)
+    return suggestion_line(session, product.id, cluster.id, item["price_unit"], package, own)
+
+
+def _own_listing_id(session, speaker, product_id: int) -> int | None:
+    """The seller's current listing: their old rate is not part of the market they are judged by."""
+    vendor = session.scalar(select(Vendor).where(Vendor.phone == speaker.phone))
+    listing = None if vendor is None else find_listing(session, vendor.id, product_id)
+    return None if listing is None else listing.id
 
 
 def _infer_single_product(session, speaker: Speaker, item: dict) -> str | None:
@@ -1619,11 +1692,31 @@ def _keep_listing_units(session, speaker: Speaker, item: dict) -> bool:
     if existing is None or existing.status != LISTING_ACTIVE:
         return False
     if item.get("price") and not item.get("price_unit"):
-        item["price_unit"] = existing.price_unit
+        item["price_unit"] = _likely_unit(session, product, existing, Decimal(item["price"]))
     if item.get("price_unit") == "bag" and not item.get("package_size_kg"):
         if existing.package_size_kg:
             item["package_size_kg"] = format(existing.package_size_kg, "f")
     return True
+
+
+def _likely_unit(session, product, existing, price: Decimal) -> str:
+    """ "rate 1350 kar do" with no unit: per bag or per kg, whichever is nearer the market.
+
+    The listing's own unit is not enough: after "40 per kg", "1350" is still a bag rate.
+    """
+    bag = existing.package_size_kg or default_bag_kg(product.canonical_name)
+    if existing.price_unit not in {"kg", "bag"} or not bag:
+        return existing.price_unit
+    prices = peer_prices(session, product.id, existing.vendor.cluster_id, existing.id)
+    if not prices:
+        return existing.price_unit
+    market = sorted(prices)[len(prices) // 2]
+
+    def distance(per_kg: Decimal) -> Decimal:
+        ratio = per_kg / market
+        return ratio if ratio >= 1 else 1 / ratio
+
+    return "bag" if distance(price / bag) < distance(price) else "kg"
 
 
 def _reply_language(session, phone: str, text: str, detected: str) -> str:
@@ -1853,7 +1946,10 @@ def _listing_echo(items: list[dict]) -> str:
         if item.get("quantity"):
             amount = plain_decimal(Decimal(item["quantity"]))
             unit = item.get("quantity_unit") or ""
-            parts.append(f"{amount} {unit}".strip())
+            if item.get("add") and item.get("total"):
+                parts.append(f"+{amount} {unit} = {item['total']}")  # "+100 bag = 300 bag"
+            else:
+                parts.append(f"{amount} {unit}".strip())
         if item.get("location"):
             parts.append(item["location"])
         lines.append(", ".join(part for part in parts if part))
@@ -2513,15 +2609,27 @@ PHRASES = {
         "hindi": "स्टॉक बदल गया. दोबारा पूछो.",
         "hinglish": "Stock badal gaya. Dobara poochho.",
     },
+    "replaces": {
+        "english": "You already list {product} ({before}). Haan replaces it.",
+        "hindi": "आपकी {product} लिस्टिंग पहले से है ({before}). हाँ करने पर यह उसे बदल देगा.",
+        "hinglish": (
+            "Aapki {product} listing pehle se hai ({before}). Haan karne par ye usko badal dega."
+        ),
+    },
+    "adds_stock": {
+        "english": "Your {product} was {before}; the stock becomes {total}.",
+        "hindi": "आपका {product} पहले {before} था; अब कुल {total} होगा.",
+        "hinglish": "Aapka {product} pehle {before} tha; ab kul {total} hoga.",
+    },
     "high": {
-        "english": "This rate is high for the cluster.",
-        "hindi": "यह रेट क्लस्टर से ज्यादा है.",
-        "hinglish": "Yeh rate cluster se high hai.",
+        "english": "This rate is far above other sellers.",
+        "hindi": "यह रेट बाकी विक्रेताओं से काफी ज्यादा है.",
+        "hinglish": "Yeh rate baaki sellers se kaafi high hai.",
     },
     "low": {
-        "english": "This rate is low for the cluster.",
-        "hindi": "यह रेट क्लस्टर से कम है.",
-        "hinglish": "Yeh rate cluster se low hai.",
+        "english": "This rate is far below other sellers.",
+        "hindi": "यह रेट बाकी विक्रेताओं से काफी कम है.",
+        "hinglish": "Yeh rate baaki sellers se kaafi low hai.",
     },
     "one_product": {
         "english": "Send {products} in a separate message.",

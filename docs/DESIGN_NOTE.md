@@ -27,7 +27,7 @@ Within 24 hours of the user's last message the bot sends free text (read-backs, 
 
 ## Fake rates
 
-Nothing is listed without `Haan`. One live row per vendor per product, so nobody can stack prices. A rate more than 25% from the median of at least two peers in the cluster is flagged, not hidden: a high price loses on price by itself, and Gramik should not pick winners. The phone number ties every listing to an account.
+Nothing is listed without `Haan`. One live row per vendor per product, so nobody can stack prices. A rate more than 25% from the median of at least two peers in the cluster (every cluster, when it has fewer) is flagged, not hidden: a high price loses on price by itself, and Gramik should not pick winners. The phone number ties every listing to an account.
 
 ## Should the buyer see the vendor before confirming?
 

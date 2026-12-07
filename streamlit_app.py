@@ -333,7 +333,8 @@ def _board() -> None:
     st.caption(
         "Live listings. Stock falls when a deal is confirmed; a vendor who sold everything "
         "stays at the bottom as sold out until they post again. "
-        "Flag = the rate is more than 25% away from other sellers in that district."
+        "Flag = the rate is more than 25% away from other sellers in that district (from every "
+        "district when it has fewer than two other sellers)."
     )
     st.dataframe(rows, hide_index=True, width="stretch")
 

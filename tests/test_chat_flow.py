@@ -109,3 +109,53 @@ def test_update_naming_another_district_does_not_move_the_vendor(session):
     handle_message(session, AYU, "hardoi wala urea rate 500 kar do")
     handle_message(session, AYU, "haan")
     assert _district_of(session, AYU.phone) == "Raebareli"
+
+
+def _ramesh_dap(session):
+    from app.database.models import Listing, Product, Vendor
+
+    session.expire_all()
+    vendor = session.query(Vendor).filter_by(phone="9810000001").one()
+    product = session.query(Product).filter_by(canonical_name="DAP").one()
+    return session.query(Listing).filter_by(vendor_id=vendor.id, product_id=product.id).one()
+
+
+def test_more_bags_are_added_to_the_listing_not_put_in_its_place(session):
+    from app.services.format import quantity_text
+
+    ramesh = Speaker(name="Ramesh Yadav", phone="9810000001", cluster_name="Barabanki")
+    reply = handle_message(session, ramesh, "more dap 100 bags at 40 per kg")
+    assert "was ₹1350/bag, 200 bag" in reply and "becomes 300 bag" in reply
+    assert "far above other sellers" in reply  # ₹40/kg vs about ₹27/kg everywhere else
+    assert "+100 bag = 300 bag" in handle_message(session, ramesh, "haan")
+    listing = _ramesh_dap(session)
+    assert quantity_text(listing.quantity_available_kg, listing.package_size_kg) == "300 bag"
+    assert listing.price_flag == "high"
+
+    # The listing is now per kg, but "1350" is a bag rate: ₹1350/kg would be absurd.
+    assert "₹1350/bag" in handle_message(session, ramesh, "DAP ka rate 1350 kar do")
+    handle_message(session, ramesh, "haan")
+    listing = _ramesh_dap(session)
+    assert listing.price_unit == "bag" and listing.price_flag == "ok"
+
+
+def test_a_second_listing_of_the_same_product_says_it_replaces_the_first(session):
+    from app.services.format import quantity_text
+
+    ramesh = Speaker(name="Ramesh Yadav", phone="9810000001", cluster_name="Barabanki")
+    reply = handle_message(session, ramesh, "DAP 1340 me 50 bag hai")
+    assert "pehle se hai (₹1350/bag, 200 bag)" in reply and "badal dega" in reply
+    handle_message(session, ramesh, "haan")
+    listing = _ramesh_dap(session)
+    assert quantity_text(listing.quantity_available_kg, listing.package_size_kg) == "50 bag"
+
+
+def test_bags_at_a_per_kg_rate_still_show_as_bags(session):
+    from app.services.format import quantity_text
+    from app.services.inventory import visible_listings
+
+    seller = Speaker(name="Vikas", phone="9000000020", cluster_name="Sitapur")
+    handle_message(session, seller, "dap 100 bag 27 per kg")
+    handle_message(session, seller, "haan")
+    row = next(r for r in visible_listings(session, "Sitapur") if r.vendor.name == "Vikas")
+    assert quantity_text(row.quantity_available_kg, row.package_size_kg) == "100 bag"

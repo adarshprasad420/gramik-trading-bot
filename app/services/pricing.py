@@ -41,30 +41,36 @@ def classify_price(candidate_per_kg: Decimal, peer_prices: list[Decimal]) -> str
 def peer_prices(
     session: Session, product_id: int, cluster_id: int, exclude_listing_id: int | None
 ) -> list[Decimal]:
-    rows = session.scalars(
-        select(Listing)
-        .join(Vendor)
-        .where(
-            Listing.product_id == product_id,
-            Listing.status == LISTING_ACTIVE,
-            Vendor.cluster_id == cluster_id,
-        )
-    ).all()
+    """Other sellers' ₹/kg for the product in the cluster.
+
+    A district with fewer than two other sellers is no market to judge by, so the rate is
+    then compared with every district: ₹40/kg DAP alone in Barabanki is still far too high.
+    """
+    rows = _active(session, product_id)
+    local = [
+        row.normalized_price_per_kg
+        for row in rows
+        if row.vendor.cluster_id == cluster_id and row.id != exclude_listing_id
+    ]
+    if len(local) >= MIN_PEER_LISTINGS:
+        return local
     return [row.normalized_price_per_kg for row in rows if row.id != exclude_listing_id]
 
 
-def recompute_flags(session: Session, product_id: int, cluster_id: int) -> None:
-    rows = session.scalars(
-        select(Listing)
-        .join(Vendor)
-        .where(
-            Listing.product_id == product_id,
-            Listing.status == LISTING_ACTIVE,
-            Vendor.cluster_id == cluster_id,
-        )
-    ).all()
-    for listing in rows:
-        others = [row.normalized_price_per_kg for row in rows if row.id != listing.id]
+def _active(session: Session, product_id: int) -> list[Listing]:
+    return list(
+        session.scalars(
+            select(Listing)
+            .join(Vendor)
+            .where(Listing.product_id == product_id, Listing.status == LISTING_ACTIVE)
+        ).all()
+    )
+
+
+def recompute_flags(session: Session, product_id: int, cluster_id: int | None = None) -> None:
+    """Re-flag every active listing of the product; one district's change can move another's."""
+    for listing in _active(session, product_id):
+        others = peer_prices(session, product_id, listing.vendor.cluster_id, listing.id)
         listing.price_flag = classify_price(listing.normalized_price_per_kg, others)
 
 
@@ -74,16 +80,24 @@ def suggestion_line(
     cluster_id: int,
     price_unit: str,
     package_size_kg: Decimal | None,
+    exclude_listing_id: int | None = None,
 ) -> str | None:
-    prices = peer_prices(session, product_id, cluster_id, exclude_listing_id=None)
+    """The middle rate of the other sellers; the seller's own listing is left out."""
+    prices = peer_prices(session, product_id, cluster_id, exclude_listing_id)
     if len(prices) < MIN_PEER_LISTINGS:
         return None
+    local = sum(
+        1
+        for row in _active(session, product_id)
+        if row.vendor.cluster_id == cluster_id and row.id != exclude_listing_id
+    )
+    label = "Cluster median" if local >= MIN_PEER_LISTINGS else "Median, all districts"
     midpoint = median(prices)
     if price_unit == "bag" and package_size_kg:
         shown = midpoint * package_size_kg
-        return f"Cluster median ₹{money(shown)}/bag."
+        return f"{label} ₹{money(shown)}/bag."
     if price_unit == "quintal":
-        return f"Cluster median ₹{money(midpoint * Decimal('100'))}/quintal."
+        return f"{label} ₹{money(midpoint * Decimal('100'))}/quintal."
     if price_unit == "ton":
-        return f"Cluster median ₹{money(midpoint * Decimal('1000'))}/ton."
-    return f"Cluster median ₹{money(midpoint)}/kg."
+        return f"{label} ₹{money(midpoint * Decimal('1000'))}/ton."
+    return f"{label} ₹{money(midpoint)}/kg."
