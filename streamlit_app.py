@@ -1,7 +1,7 @@
 """Gramik chat simulator. WhatsApp is not connected; this screen stands in for it.
 
 Sidebar: who you are chatting as, sample messages, reset.
-Tabs: Chat (scrollable thread + message box), Rate board (live table), Deals.
+Views: Chat (scrollable thread, message box pinned at the bottom), Rate board, Deals.
 """
 
 from datetime import UTC, datetime
@@ -51,13 +51,21 @@ def main() -> None:
     init_db()
     _ensure_identity()
     _sidebar()
-    chat_tab, board_tab, deals_tab = st.tabs(["Chat", "Rate board", "Deals"])
-    with chat_tab:
-        _chat()
-    with board_tab:
+    # Not st.tabs: a message box inside a tab sits in the page flow and moves when the
+    # Haan / Nahi row comes and goes. Drawn at the top level, it is pinned to the bottom.
+    view = st.segmented_control(
+        "View",
+        ["Chat", "Rate board", "Deals"],
+        default="Chat",
+        key="view",
+        label_visibility="collapsed",
+    )
+    if view == "Rate board":
         _board()
-    with deals_tab:
+    elif view == "Deals":
         _deals()
+    else:
+        _chat()
 
 
 # ---------------------------------------------------------------- who is chatting
@@ -249,7 +257,8 @@ def _chat() -> None:
             )
 
     # Fixed height = its own scroll bar. It scrolls to the newest message by itself.
-    with st.container(height=480, border=True, autoscroll=True):
+    # Haan / Nahi sit inside it, after the last reply, so nothing moves the message box.
+    with st.container(height=520, border=True, autoscroll=True):
         if not history:
             st.caption("No messages yet. Type below or pick a sample message in the sidebar.")
         for message in history:
@@ -262,15 +271,15 @@ def _chat() -> None:
                 with st.chat_message("assistant", avatar="🌾"):
                     st.text(message.reply_text)
                     st.caption(stamp)
+        own = [row for row in history if row.original_message]
+        if own and own[-1].processing_status == "awaiting_confirmation":
+            yes, no = st.columns(2)
+            if yes.button("Haan", type="primary", width="stretch"):
+                _send("haan")
+            if no.button("Nahi", width="stretch"):
+                _send("nahi")
 
-    own = [row for row in history if row.original_message]
-    if own and own[-1].processing_status == "awaiting_confirmation":
-        yes, no = st.columns(2)
-        if yes.button("Haan", type="primary", width="stretch"):
-            _send("haan")
-        if no.button("Nahi", width="stretch"):
-            _send("nahi")
-
+    # Top level, not inside a tab or container: Streamlit pins it to the bottom.
     typed = st.chat_input("Message")
     if typed and typed.strip():
         _send(typed.strip())

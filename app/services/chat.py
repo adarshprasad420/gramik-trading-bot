@@ -524,6 +524,9 @@ def _continue_buy(session, speaker, pending: Message, text: str, draft: dict, re
         None,
     )
     desired = _desired_place(text)
+    if desired is None and slot == "location":
+        # "Aap kis district se ho?" → "lucknow", "DAP 30 bag lucknow": any place named answers.
+        desired = find_district(text) or resolve_location(text)
     # "45/kg se kam hai lucknow me?" asks rates; it does not move the order.
     if desired is not None and desired != current and not _is_price_question(text):
         for item in draft["items"]:
@@ -541,7 +544,7 @@ def _continue_buy(session, speaker, pending: Message, text: str, draft: dict, re
     if slot == "product" and fresh.intent == "price_check" and not _is_price_question(text):
         # "Kya chahiye?" then "urea": the answer, not a rate question.
         fresh.intent = "buy"
-    if slot == "location" and not _is_price_question(text):
+    if slot == "location" and not (_is_price_question(text) or fresh.intent == "price_check"):
         _fill_buy_quantities(draft, text, fresh)
         reply = _phrase("ask_place", language)
         return _record(

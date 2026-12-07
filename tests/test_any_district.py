@@ -99,3 +99,17 @@ def test_seller_in_a_far_district_is_told_where_it_lists(session):
     reply = handle_message(session, seller, "DAP 1300 me 40 bag hai, mau me")
     assert "Mau abhi market nahi hai" in reply
     assert "Sultanpur" in reply
+
+
+def test_new_buyer_naming_a_market_without_me_or_se(session):
+    handle_message(session, GUEST, "DAP 30 bag chahiye")
+    reply = handle_message(session, GUEST, "DAP 30 bag chahiye lucknow")
+    assert "Aap kis district" not in reply
+    assert "Imran Ali" in reply
+
+
+def test_rate_question_while_the_district_is_asked(session):
+    handle_message(session, GUEST, "DAP 30 bag chahiye")
+    reply = handle_message(session, GUEST, "DAP ka rate kya hai")
+    assert "Aap kis district" not in reply
+    assert "sab districts" in reply
