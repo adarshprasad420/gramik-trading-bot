@@ -20,7 +20,7 @@ import certifi
 from app.core.config import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
 from app.intelligence.lexicon import resolve_location, resolve_product
 from app.intelligence.numbers import numbers_in
-from app.intelligence.parser import detect_language, extract_message
+from app.intelligence.parser import detect_language, extract_message, share_quantity
 from app.intelligence.schemas import ExtractedItem, Extraction
 from app.intelligence.units import unit_name
 
@@ -337,6 +337,7 @@ def _check_against_text(extraction: Extraction, raw_text: str) -> None:
             item.quantity_unit = twin.quantity_unit
     if not any(item.product for item in extraction.items) and by_product:
         extraction.items = list(by_product.values())
+    share_quantity(raw_text, extraction.items)
     # A district the model left empty but the text names ("lko", "bbk", Devanagari).
     if extraction.location is None:
         extraction.location = rules.location

@@ -118,3 +118,15 @@ def test_rate_answer_that_also_gives_the_stock(session):
     assert "Rate kya hai" in handle_message(session, newcomer, "DAP hai")
     reply = handle_message(session, newcomer, "1350 me 100 bag")
     assert "₹1350/bag, 100 bag" in reply and "Sahi hai?" in reply
+
+
+def test_dono_buys_the_same_quantity_of_both(session):
+    reply = handle_message(session, SUNIL, "dap aur urea dono 20 bag chahiye")
+    assert "DAP, 20 bag" in reply and "Urea, 20 bag" in reply
+    done = handle_message(session, SUNIL, "haan")
+    assert "DAP deal pakka" in done and "Urea deal pakka" in done
+
+
+def test_dono_lists_the_same_stock_of_both(session):
+    reply = handle_message(session, RAMESH, "DAP 27/kg aur urea 6 rs kilo, dono 100 bag")
+    assert "DAP, ₹27/kg, 100 bag" in reply and "Urea, ₹6/kg, 100 bag" in reply

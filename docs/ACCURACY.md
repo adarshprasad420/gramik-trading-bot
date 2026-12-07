@@ -23,6 +23,9 @@ Sender name is usually not in the text; the WhatsApp profile supplies it.
 | **llm (openai/gpt-oss-120b), first and only run** | **blind3** | 40 | **88%** | 98% | 100% | 98% | 100% | 93% | 100% |
 
 **The honest number for new messages is blind3: the LLM path gets 88% fully right, the rules 57%.**
+Later, one quantity for two products ("dono 20 bag", "each", "500-500") was added to the rules after a
+live chat, and one blind3 message (c27) uses it, so the evaluate command now prints 60% for rules on
+blind3. 57% is the blind number.
 blind3 was written by a fresh agent after every fix, and scored once with nothing changed for it.
 Every other number after a set's first run was measured after changes made from its misses, so it
 is optimistic. The holdout's 82% was also measured with a prompt that quoted two holdout

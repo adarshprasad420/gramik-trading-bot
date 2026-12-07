@@ -300,7 +300,28 @@ def _extract_items(text: str, intent: str) -> list[ExtractedItem]:
         item = _parse_clause(text[clause_start:clause_end], product, intent)
         item.product = product
         items.append(item)
+    share_quantity(text, items)
     return items
+
+
+# "dono 20 bag", "both", "20 bags each", "500-500 bag": one quantity for every product named.
+_SHARED_RE = re.compile(
+    r"\b(?:dono|donon|both|each|har\s*ek|harek)\b|दोनों|दोनो|हर\s*एक|\b(\d+)\s*-\s*\1\b",
+    re.IGNORECASE,
+)
+
+
+def share_quantity(text: str, items: list[ExtractedItem]) -> None:
+    """Give the one written quantity to every product that has none, when the text says both."""
+    if len(items) < 2 or _SHARED_RE.search(text) is None:
+        return
+    given = {(item.quantity, item.quantity_unit) for item in items if item.quantity is not None}
+    if len(given) != 1:
+        return
+    quantity, unit = given.pop()
+    for item in items:
+        if item.quantity is None:
+            item.quantity, item.quantity_unit = quantity, unit
 
 
 def _typo_product_hits(text: str) -> list[tuple[int, int, str]]:

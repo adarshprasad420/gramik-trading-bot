@@ -35,3 +35,28 @@ def test_examples_from_the_brief():
     per_kg = extract_message("Mere paas 200 kg urea hai, 6 rupaye kilo")
     assert per_kg.items[0].price_unit == "kg"
     assert per_kg.items[0].quantity_unit == "kg"
+
+
+def _quantities(text):
+    return [
+        (item.product, item.quantity, item.quantity_unit) for item in extract_message(text).items
+    ]
+
+
+def test_one_quantity_for_both_products():
+    for text in [
+        "dap aur urea dono 20 bag chahiye",
+        "need 20 bags each of dap and urea",
+        "डीएपी और यूरिया दोनों 20 बोरी चाहिए",
+        "DAP 1350/bag aur urea 266/bag, dono ka 20-20 bag ready hai",
+    ]:
+        assert [(p, int(q), u) for p, q, u in _quantities(text)] == [
+            ("DAP", 20, "bag"),
+            ("Urea", 20, "bag"),
+        ], text
+
+
+def test_quantity_is_not_shared_without_a_word_that_says_both():
+    assert _quantities("dap urea 20 bag chahiye")[0][1] is None
+    by_product = {p: int(q) for p, q, _ in _quantities("dap 20 bag aur urea 10 bag chahiye")}
+    assert by_product == {"DAP": 20, "Urea": 10}

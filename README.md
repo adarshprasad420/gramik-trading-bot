@@ -89,7 +89,7 @@ changes made for it:
 
 | Reader | Fully correct | Intent | Product | Price | Stock |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rules only | 57% | 85% | 100% | 81% | 81% |
+| Rules only (60% now, after the later "dono" fix) | 57% | 85% | 100% | 81% | 81% |
 | LLM (`gpt-oss-120b` on Groq) + checks in code | **88%** | 98% | 100% | 93% | 100% |
 
 Earlier sets were used to find and fix mistakes, so their later scores are optimistic: on blind2
