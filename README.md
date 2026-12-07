@@ -65,6 +65,7 @@ A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rat
 - A buyer can be in any of the 75 UP districts (`app/services/places.py`). The district named in the message wins over the saved one. Every distance and freight figure is counted from the buyer's own district headquarters, so one reply never mixes two starting points. A seller in a district without a market is listed in the nearest market, and the reply says so. A buyer with no saved district who names none is asked for it before any offer. A place outside UP gets "board pe nahi hai".
 - The sender's name and phone come from the chat profile. In production that is the WhatsApp account. The message text rarely contains them.
 - One current listing row per vendor per product. An update rewrites that row. Old wording stays in the `messages` table.
+- A vendor sells from one district: the one named in their latest new listing. Updates and removals never move them, and a vendor can only change or remove their own listings.
 - If someone says "bag" and not the kilogram size, DAP is 50 kg, urea is 45 kg, and the bot repeats that before it asks for `Haan`.
 - Listings expire after 7 days. A listing whose stock is all sold leaves the board; the vendor gets "Bacha stock: 0" and can post the same product again.
 - The reply language follows the message. A one-word or numbers-only message keeps the language most of the last five messages were in.

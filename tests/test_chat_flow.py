@@ -59,3 +59,53 @@ def test_sold_out_vendor_leaves_the_board_and_can_list_again(session):
     assert "Lag gaya" in handle_message(session, seller, "haan")
     session.expire_all()
     assert session.get(Listing, urea.id).quantity_available_kg == 4500
+
+
+def test_unknown_name_after_a_deal_is_not_answered_with_every_deal(session):
+    handle_message(session, SUNIL, "urea 10 bag chahiye")
+    handle_message(session, SUNIL, "haan")
+    reply = handle_message(session, SUNIL, "raju ka number do")
+    assert "Raju naam ka koi vendor board pe nahi hai" in reply
+    assert "9810000004" not in reply
+    mine = handle_message(session, SUNIL, "abdul ka number do")
+    assert "9810000004" in mine
+
+
+def test_my_order_number_still_lists_my_deals(session):
+    handle_message(session, SUNIL, "urea 10 bag chahiye")
+    handle_message(session, SUNIL, "haan")
+    reply = handle_message(session, SUNIL, "mera order ka number kya hai")
+    assert "naam ka koi vendor" not in reply
+
+
+AYU = Speaker(name="Ayu", phone="9000000066", cluster_name="Raebareli")
+
+
+def _district_of(session, phone):
+    vendor = session.scalar(select(Vendor).where(Vendor.phone == phone))
+    return vendor.cluster.name
+
+
+def test_someone_elses_listing_is_refused_before_haan(session):
+    handle_message(session, AYU, "urea 510 me 200 kg hai")
+    handle_message(session, AYU, "haan")
+    reply = handle_message(session, AYU, "hardoi ka dap hata do")
+    assert "Aapki koi DAP listing board pe nahi hai" in reply
+    assert "Sahi hai" not in reply
+    # Her own stock stays where she listed it.
+    assert _district_of(session, AYU.phone) == "Raebareli"
+
+
+def test_removing_own_listing_still_asks_and_works(session):
+    handle_message(session, AYU, "urea 510 me 200 kg hai")
+    handle_message(session, AYU, "haan")
+    assert "Sahi hai" in handle_message(session, AYU, "urea khatam, hata do")
+    assert "hata diya" in handle_message(session, AYU, "haan")
+
+
+def test_update_naming_another_district_does_not_move_the_vendor(session):
+    handle_message(session, AYU, "urea 510 me 200 kg hai")
+    handle_message(session, AYU, "haan")
+    handle_message(session, AYU, "hardoi wala urea rate 500 kar do")
+    handle_message(session, AYU, "haan")
+    assert _district_of(session, AYU.phone) == "Raebareli"

@@ -279,6 +279,15 @@ def _advance_listing(session, speaker, text, draft, intent, language) -> str:
 
     draft["assumptions"] = assumptions
     draft["slot"] = None
+    if intent == "remove_listing":
+        mine = [item for item in draft["items"] if _has_listing(session, speaker, item["product"])]
+        if not mine:
+            names = ", ".join(item["product"] for item in draft["items"])
+            reply = _phrase("not_yours", language).format(product=names)
+            return _record(
+                session, speaker, text, intent, language, "completed", "not_required", reply, None
+            )
+        draft["items"] = mine
     warning = _warning(session, draft, language)
     suggestion = _suggestion(session, draft)
     echo = _listing_echo(draft["items"])
@@ -287,6 +296,17 @@ def _advance_listing(session, speaker, text, draft, intent, language) -> str:
     reply = f"{reply}\n{_phrase('confirm', language)}"
     return _record(
         session, speaker, text, intent, language, "awaiting_confirmation", "pending", reply, draft
+    )
+
+
+def _has_listing(session, speaker, product_name: str | None) -> bool:
+    """This person has a live (not removed) listing of the product."""
+    vendor = session.scalar(select(Vendor).where(Vendor.phone == speaker.phone))
+    if vendor is None or not product_name:
+        return False
+    return any(
+        row.product.canonical_name == product_name
+        for row in active_listings_for_vendor(session, vendor.id)
     )
 
 
@@ -478,20 +498,22 @@ def _apply_listing(session, speaker, draft: dict) -> tuple[str, int | None]:
     lines = []
     listing_id = None
     for item in draft["items"]:
-        vendor = ensure_vendor(
-            session,
-            name=speaker.name,
-            phone=speaker.phone,
-            cluster_name=item["location"],
-        )
+        current = session.scalar(select(Vendor).where(Vendor.phone == speaker.phone))
         if intent == "remove_listing":
-            listing = remove_listing(session, vendor, item["product"])
+            # A removal never creates or moves a vendor: "hardoi ka dap hata do" from a
+            # Raebareli vendor must not move their other stock to Hardoi.
+            listing = None if current is None else remove_listing(session, current, item["product"])
             if listing is None:
                 lines.append(_phrase("not_found", language).format(product=item["product"]))
             else:
                 listing_id = listing_id or listing.id
                 lines.append(_phrase("removed", language).format(product=item["product"]))
             continue
+        # A new listing sets the vendor's district; an update keeps the one they have.
+        place = item["location"]
+        if intent == "update_listing" and current is not None and current.cluster is not None:
+            place = current.cluster.name
+        vendor = ensure_vendor(session, name=speaker.name, phone=speaker.phone, cluster_name=place)
         existing = None
         if intent == "update_listing":
             product = get_product(session, item["product"])
@@ -1347,6 +1369,10 @@ def _deal_status(session, speaker, text, language, named, pending) -> str:
             row for row in rows if named.phone in (row.listing.vendor.phone, row.order.buyer_phone)
         ]
     lines = [_deal_line(row, speaker.phone) for row in rows]
+    asked = _asked_name(text) if named is None else None
+    if asked is not None:
+        # "raju ka number": only deals with Raju, or say nobody of that name is on the board.
+        lines = [line for line in lines if asked.casefold() in line.casefold()]
     if lines:
         reply = _phrase("deals_head", language) + "\n" + "\n".join(lines)
     elif named is not None:
@@ -1359,7 +1385,7 @@ def _deal_status(session, speaker, text, language, named, pending) -> str:
         }
         if offered:
             reply = f"{reply} {_phrase('number_after_haan', language)}"
-    elif (asked := _asked_name(text)) is not None:
+    elif asked is not None:
         reply = _phrase("unknown_trader", language).format(name=asked)
     else:
         reply = _phrase("no_deals", language)
@@ -1376,7 +1402,9 @@ _ASKED_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 _NOT_NAMES = {"vendor", "seller", "buyer", "uska", "unka", "iska", "inka", "mera", "apna", "bhai",
-              "dealer", "party", "wale", "wala", "the", "your", "their", "his", "her"}  # fmt: skip
+              "dealer", "party", "wale", "wala", "the", "your", "their", "his", "her", "order",
+              "deal", "uske", "unke", "kisan", "mandi", "sabka", "sab", "bechne",
+              "lene"}  # fmt: skip
 
 
 def _asked_name(text: str) -> str | None:
@@ -2280,6 +2308,19 @@ PHRASES = {
         "english": "{product} removed.",
         "hindi": "{product} हटा दिया.",
         "hinglish": "{product} hata diya.",
+    },
+    "not_yours": {
+        "english": (
+            "You have no {product} listing on the board. A listing can be removed only by the"
+            " vendor who posted it."
+        ),
+        "hindi": (
+            "बोर्ड पर आपकी कोई {product} लिस्टिंग नहीं है. लिस्टिंग वही विक्रेता हटा सकता है जिसने डाली है."
+        ),
+        "hinglish": (
+            "Aapki koi {product} listing board pe nahi hai. Listing sirf wahi vendor hata sakta"
+            " hai jisne daali hai."
+        ),
     },
     "not_found": {
         "english": "No {product} listing found.",
