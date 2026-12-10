@@ -50,3 +50,7 @@ LLM first, because messy language is the hard part. On 40 blind messages scored 
 ## Price suggestion
 
 The read-back shows the median rate of the other sellers in the vendor's unit: from the cluster when it has two other live prices for the product, otherwise from every cluster. The vendor's own old rate is left out. It is a suggestion; the vendor can still confirm their own rate.
+
+## Live rates and stock
+
+Added after the interview: every change is logged, rival sellers and waiting buyers are messaged, and Gramik has a live screen. See `docs/REALTIME.md`.

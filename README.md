@@ -6,6 +6,8 @@ A small prototype of the Gramik rate-board bot. Vendors and buyers type the way 
 
 Gramik does not hold inventory. The bot should not favour a vendor except through price, distance, and stock.
 
+**Live market (added after the interview).** The products here are NPL: brands Gramik sells but does not make. When one retailer changes a rate or stock, the other sellers nearby and the buyers who asked for that product get a message, and the **Gramik live** screen shows every seller's rate and stock updating by itself. How I would build it: [`docs/HLD.md`](docs/HLD.md) (high-level design), [`docs/LLD.md`](docs/LLD.md) (low-level design), and the short version in [`docs/REALTIME.md`](docs/REALTIME.md).
+
 ## Run
 
 Python 3.12.
@@ -35,12 +37,25 @@ Groq's free plan allows about 8,000 tokens a minute, roughly four messages. Fast
 
 `nahi` publishes nothing.
 
+## Watching the market move
+
+Open the app in two browser windows side by side.
+
+1. Window 1: **Gramik live**. It refreshes every 2 seconds; do not click anything in it.
+2. Window 2: **Sunil, buying in Lucknow**. Send `DAP ka rate kya hai`.
+3. Window 2: **Anita, selling in Lucknow**. Send `DAP ka rate 1300 kar do`, then `haan`.
+4. Window 1 has changed: Anita is now the lowest, the feed says "Rate ₹1360 → ₹1300/bag (↓ ₹60)" and names who was messaged, and the chart steps down.
+5. Window 2: **Imran**, **Ramesh** and **Sunil** each have a message with a bell. Imran's says his rate, that he is now #2 of 4, and the new lowest rate.
+6. Window 2: **Imran**. Send `DAP ka rate 1325 kar do`, then `haan`. He stays #2 and the lowest rate has not moved, so nobody is messaged. The feed still shows the change.
+
 ## How the code is split
 
 | Path | Job |
 | --- | --- |
 | `app/intelligence` | Read a message. No database writes. |
 | `app/services` | Confirmation, stock, price flags, matching. |
+| `app/services/alerts.py` | Who is messaged when a listing changes, and why the rules are narrow. |
+| `app/services/live.py` | The rows the live screens show. No Streamlit, so it is tested. |
 | `app/database` | Tables, SQLite, demo seed. |
 | `streamlit_app.py` | Streamlit stand-in for WhatsApp. |
 | `data/messages.json` | 61 labelled messages written while the rules were built (dev set). |
@@ -48,6 +63,9 @@ Groq's free plan allows about 8,000 tokens a minute, roughly four messages. Fast
 | `data/messages_blind2.json` | 40 more, by a fresh agent. Its misses were used for general fixes. |
 | `data/messages_blind3.json` | 40 more, by a third fresh agent after every fix. Scored once; the honest number. |
 | `docs/DESIGN_NOTE.md` | The one-page note. |
+| `docs/HLD.md` | High-level design of the live market: requirements, architecture (prototype and production), flows, decisions, failure handling, rollout. |
+| `docs/LLD.md` | Low-level design: tables, functions, the alert algorithm with worked cases, state machines, and the production interfaces. |
+| `docs/REALTIME.md` | The short version: the flow of one change, the alert logic, the build order. |
 | `docs/ACCURACY.md` | Field accuracy, score history, and every miss. |
 
 Every chat line goes through three steps: **the LLM reads, code checks, the person confirms.**
@@ -69,7 +87,9 @@ A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rat
 - One current listing row per vendor per product. An update rewrites that row. Old wording stays in the `messages` table.
 - A vendor sells from one district: the one named in their latest new listing. Updates and removals never move them, and a vendor can only change or remove their own listings.
 - If someone says "bag" and not the kilogram size, DAP is 50 kg, urea is 45 kg, and the bot repeats that before it asks for `Haan`.
-- Listings expire after 7 days. A listing whose stock is all sold leaves the board; the vendor gets "Bacha stock: 0" and can post the same product again.
+- Listings expire after 7 days. A listing whose stock is all sold stays on the board as "0 (sold out)" and is never offered; the vendor gets "Bacha stock: 0" and can post the same product again.
+- Every change to a listing is one row in `listing_events` (new, rate or stock changed, sold, removed, expired). The live screens and the alerts read from it.
+- A `haan` is for the rate that was shown. If a seller changed the rate after the offer, no stock is cut and the buyer gets the offer as it stands now.
 - The reply language follows the message. A one-word or numbers-only message keeps the language most of the last five messages were in.
 - Fertiliser is sold in whole bags. A buyer's "35 kg" of DAP becomes 1 bag (50 kg), and the reply says so. A bare number in a buy ("DAP 500 chahiye") means bags.
 - Two quick "haan"s for the same offer confirm it once: the offer is claimed in one database step before stock is cut.
@@ -82,7 +102,7 @@ A buyer with no quantity is asked "Kitna kg chahiye?", with the product, the rat
 
 ## Tests and accuracy
 
-`pytest` covers the labelled messages, the confirmation gate, a 250 bag DAP split, the vendor's deal notice, landed-cost ranking, the outlier flag, an empty cluster, off-topic chat, picking an offer in words (by number or by vendor name), questions about a deal (a vendor's number before and after `Haan`), and the checks on what the LLM returns.
+`pytest` covers the labelled messages, the confirmation gate, a 250 bag DAP split, the vendor's deal notice, landed-cost ranking, the outlier flag, an empty cluster, off-topic chat, picking an offer in words (by number or by vendor name), questions about a deal (a vendor's number before and after `Haan`), the checks on what the LLM returns, and the live market: the change log, who is and is not messaged about a change, the rate re-check at `Haan`, and every figure on the Gramik live screen.
 
 ```bash
 python -m app.intelligence.evaluate --no-write                          # rules on every set, print only
