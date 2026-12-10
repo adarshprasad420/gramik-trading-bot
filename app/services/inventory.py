@@ -9,6 +9,11 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import LISTING_TTL_DAYS
 from app.core.constants import (
     ALLOCATION_CONFIRMED,
+    EVENT_EXPIRED,
+    EVENT_LISTED,
+    EVENT_REMOVED,
+    EVENT_SOLD,
+    EVENT_UPDATED,
     LISTING_ACTIVE,
     LISTING_EXPIRED,
     LISTING_REMOVED,
@@ -18,6 +23,7 @@ from app.core.errors import CatalogueError, InsufficientStockError
 from app.database.models import (
     Cluster,
     Listing,
+    ListingEvent,
     Order,
     OrderAllocation,
     Product,
@@ -34,6 +40,34 @@ def _as_utc(value: datetime) -> datetime:
     return value
 
 
+def log_event(
+    session: Session,
+    listing: Listing,
+    kind: str,
+    *,
+    old_price_per_kg: Decimal | None = None,
+    old_quantity_kg: Decimal | None = None,
+    order_id: int | None = None,
+) -> ListingEvent:
+    """Write down one change. The "new" side is read from the listing as it is now."""
+    gone = kind in {EVENT_REMOVED, EVENT_EXPIRED}
+    event = ListingEvent(
+        listing_id=listing.id,
+        vendor_id=listing.vendor_id,
+        product_id=listing.product_id,
+        cluster_id=listing.vendor.cluster_id,
+        kind=kind,
+        old_price_per_kg=old_price_per_kg,
+        new_price_per_kg=None if gone else listing.normalized_price_per_kg,
+        old_quantity_kg=old_quantity_kg,
+        new_quantity_kg=None if gone else listing.quantity_available_kg,
+        package_size_kg=listing.package_size_kg,
+        order_id=order_id,
+    )
+    session.add(event)
+    return event
+
+
 def expire_stale(session: Session, now: datetime | None = None) -> int:
     moment = now or datetime.now(UTC)
     rows = session.scalars(
@@ -44,6 +78,13 @@ def expire_stale(session: Session, now: datetime | None = None) -> int:
     ).all()
     for listing in rows:
         listing.status = LISTING_EXPIRED
+        log_event(
+            session,
+            listing,
+            EVENT_EXPIRED,
+            old_price_per_kg=listing.normalized_price_per_kg,
+            old_quantity_kg=listing.quantity_available_kg,
+        )
     return len(rows)
 
 
@@ -121,6 +162,10 @@ def save_listing(
 
     listing = find_listing(session, vendor.id, product.id)
     expires_at = datetime.now(UTC) + timedelta(days=LISTING_TTL_DAYS)
+    # What the board showed before this write; None when the listing was not on it.
+    before = None
+    if listing is not None and listing.status == LISTING_ACTIVE:
+        before = (listing.normalized_price_per_kg, listing.quantity_available_kg)
     if listing is None:
         if quantity_kg is None or quantity_kg <= 0:
             raise CatalogueError("Stock is required for a new listing")
@@ -149,6 +194,12 @@ def save_listing(
                 raise CatalogueError("Stock is required")
             listing.quantity_available_kg = quantity_kg
     session.flush()
+    if before is None:
+        log_event(session, listing, EVENT_LISTED)
+    elif before != (listing.normalized_price_per_kg, listing.quantity_available_kg):
+        log_event(
+            session, listing, EVENT_UPDATED, old_price_per_kg=before[0], old_quantity_kg=before[1]
+        )
     recompute_flags(session, product.id, vendor.cluster_id)
     return listing
 
@@ -158,6 +209,14 @@ def remove_listing(session: Session, vendor: Vendor, product_name: str) -> Listi
     listing = find_listing(session, vendor.id, product.id)
     if listing is None or listing.status == LISTING_REMOVED:
         return None
+    if listing.status == LISTING_ACTIVE:
+        log_event(
+            session,
+            listing,
+            EVENT_REMOVED,
+            old_price_per_kg=listing.normalized_price_per_kg,
+            old_quantity_kg=listing.quantity_available_kg,
+        )
     listing.status = LISTING_REMOVED
     if vendor.cluster_id is not None:
         recompute_flags(session, product.id, vendor.cluster_id)
@@ -254,7 +313,16 @@ def confirm_purchase(
                 or quantity <= 0
             ):
                 raise InsufficientStockError("Stock changed before confirmation")
+            had = listing.quantity_available_kg
             listing.quantity_available_kg -= quantity
+            log_event(
+                session,
+                listing,
+                EVENT_SOLD,
+                old_price_per_kg=listing.normalized_price_per_kg,
+                old_quantity_kg=had,
+                order_id=order.id,
+            )
             session.add(
                 OrderAllocation(
                     order_id=order.id,

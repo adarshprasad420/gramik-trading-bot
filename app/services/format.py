@@ -36,3 +36,10 @@ def quantity_text(quantity_kg: Decimal, package_size_kg: Decimal | None) -> str:
 
 def plain_decimal(value: Decimal) -> str:
     return format(value.quantize(Decimal("0.001")).normalize(), "f")
+
+
+def rate_text(per_kg: Decimal, bag_kg: Decimal | None) -> str:
+    """One unit for every seller of a product: its standard bag, or kg when sold loose."""
+    if bag_kg:
+        return f"₹{money(per_kg * bag_kg)}/bag"
+    return f"₹{money(per_kg)}/kg"

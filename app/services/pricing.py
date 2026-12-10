@@ -82,16 +82,22 @@ def suggestion_line(
     package_size_kg: Decimal | None,
     exclude_listing_id: int | None = None,
 ) -> str | None:
-    """The middle rate of the other sellers; the seller's own listing is left out."""
-    prices = peer_prices(session, product_id, cluster_id, exclude_listing_id)
+    """The middle rate of the other sellers.
+
+    The seller's own listing is left out, and so is any rate flagged HIGH or LOW: one seller
+    at ₹2000 must not pull the suggestion for a ₹1350 product up to ₹1665.
+    """
+    fair = [
+        row
+        for row in _active(session, product_id)
+        if row.id != exclude_listing_id and row.price_flag not in {PRICE_HIGH, PRICE_LOW}
+    ]
+    local = [row for row in fair if row.vendor.cluster_id == cluster_id]
+    near = len(local) >= MIN_PEER_LISTINGS
+    prices = [row.normalized_price_per_kg for row in (local if near else fair)]
     if len(prices) < MIN_PEER_LISTINGS:
         return None
-    local = sum(
-        1
-        for row in _active(session, product_id)
-        if row.vendor.cluster_id == cluster_id and row.id != exclude_listing_id
-    )
-    label = "Cluster median" if local >= MIN_PEER_LISTINGS else "Median, all districts"
+    label = "Cluster median" if near else "Median, all districts"
     midpoint = median(prices)
     if price_unit == "bag" and package_size_kg:
         shown = midpoint * package_size_kg

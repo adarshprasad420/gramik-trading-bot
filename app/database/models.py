@@ -17,6 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.constants import (
     ALLOCATION_STATUSES,
+    EVENT_KINDS,
     INTENTS,
     LISTING_STATUSES,
     MESSAGE_CONFIRMATION_STATUSES,
@@ -324,3 +325,92 @@ class Message(Base):
         onupdate=lambda: datetime.now(UTC),
         nullable=False,
     )
+
+
+class ListingEvent(Base):
+    """One row per change to a listing. Never edited.
+
+    The listing row only holds the present. This table holds how it got there: the live
+    feed, the "↓ ₹20" on the board, the price chart and the alerts are all read from it.
+    """
+
+    __tablename__ = "listing_events"
+
+    __table_args__ = (CheckConstraint(sql_in("kind", EVENT_KINDS), name="ck_event_kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+    vendor_id: Mapped[int] = mapped_column(ForeignKey("vendors.id"), nullable=False)
+
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False, index=True)
+
+    cluster_id: Mapped[int | None] = mapped_column(ForeignKey("clusters.id"), nullable=True)
+
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    # ₹/kg and kg before and after. None on the side that does not exist (a new listing
+    # has no "before").
+    old_price_per_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
+
+    new_price_per_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
+
+    old_quantity_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+
+    new_quantity_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+
+    package_size_kg: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("orders.id", ondelete="SET NULL"), nullable=True
+    )
+
+    # Who was sent an alert for this change: [{"name": ..., "role": "seller" | "buyer"}].
+    notified: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+        index=True,
+    )
+
+    listing: Mapped[Listing] = relationship()
+    vendor: Mapped[Vendor] = relationship()
+    product: Mapped[Product] = relationship()
+    cluster: Mapped[Cluster | None] = relationship()
+
+
+class Interest(Base):
+    """A buyer asked for a product or its rate. One row per buyer per product.
+
+    It says who to tell when that product gets cheaper or comes back in stock, and it
+    shows Gramik the demand that is still waiting. Dropped when the buyer's deal is confirmed.
+    """
+
+    __tablename__ = "interests"
+
+    __table_args__ = (UniqueConstraint("buyer_phone", "product_id", name="uq_buyer_product"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    buyer_phone: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+
+    buyer_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False, index=True)
+
+    district: Mapped[str] = mapped_column(String(100), nullable=False)
+
+    quantity_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+
+    asked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    product: Mapped[Product] = relationship()

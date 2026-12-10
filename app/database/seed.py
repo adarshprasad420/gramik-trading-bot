@@ -11,8 +11,9 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.constants import LISTING_ACTIVE, LISTING_EXPIRED
+from app.core.constants import EVENT_LISTED, LISTING_ACTIVE, LISTING_EXPIRED
 from app.database.models import Cluster, Listing, Product, Vendor
+from app.services.inventory import log_event
 from app.services.pricing import recompute_flags
 
 CLUSTERS = (
@@ -99,6 +100,7 @@ def seed_demo(session: Session) -> None:
         cluster_id = listing.vendor.cluster_id
         if cluster_id is None or listing.status != LISTING_ACTIVE:
             continue
+        log_event(session, listing, EVENT_LISTED)  # the price history starts here
         seen.add((listing.product_id, cluster_id))
     for product_id, cluster_id in seen:
         recompute_flags(session, product_id, cluster_id)

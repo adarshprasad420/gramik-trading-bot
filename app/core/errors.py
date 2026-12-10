@@ -11,3 +11,7 @@ class InsufficientStockError(GramikError):
 
 class CatalogueError(GramikError):
     """The extracted product is not in the seeded catalogue."""
+
+
+class PriceChangedError(GramikError):
+    """The seller changed the rate after the buyer was shown the offer."""

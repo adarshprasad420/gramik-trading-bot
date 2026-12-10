@@ -1,21 +1,33 @@
 """Gramik chat simulator. WhatsApp is not connected; this screen stands in for it.
 
 Sidebar: who you are chatting as, sample messages, reset.
-Views: Chat (scrollable thread, message box pinned at the bottom), Rate board, Deals.
+Views: Chat (scrollable thread, message box pinned at the bottom), Rate board, Deals, and
+Gramik live, the company's own screen.
+
+Chat, Rate board and Gramik live redraw themselves every REFRESH seconds. Open the app in
+two windows: a rate changed in one shows up in the other without a click.
 """
 
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+import altair as alt
+import pandas as pd
 import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.database.models import Listing, Message, Order, OrderAllocation, Vendor
 from app.database.session import init_db, reset_database, session_scope
+from app.services import live
 from app.services.chat import Speaker, handle_message
 from app.services.format import money, quantity_text
 from app.services.inventory import sold_out_listings, visible_listings
+
+# How often a live view re-reads the database. This is polling: right for one machine and
+# a demo. docs/REALTIME.md says what replaces it when the changes are pushed.
+REFRESH = "2s"
+VIEWS = ["Chat", "Rate board", "Deals", "Gramik live"]
 
 # The demo people, by phone. Anyone added under "Someone else" joins the list once they
 # have sent a message, because their chat is in the database under their phone.
@@ -25,6 +37,7 @@ PERSONAS = {
     GUEST: ("New buyer", "", "New buyer, any district"),
     "9810000001": ("Ramesh Yadav", "Barabanki", "Ramesh, selling in Barabanki"),
     "9810000002": ("Imran Ali", "Lucknow", "Imran, selling in Lucknow"),
+    "9810000005": ("Anita Sharma", "Lucknow", "Anita, selling in Lucknow"),
     "9811111111": ("Sunil", "Lucknow", "Sunil, buying in Lucknow"),
     "9811111112": ("Geeta", "Hardoi", "Geeta, buying in Hardoi"),
 }
@@ -55,7 +68,7 @@ def main() -> None:
     # Haan / Nahi row comes and goes. Drawn at the top level, it is pinned to the bottom.
     view = st.segmented_control(
         "View",
-        ["Chat", "Rate board", "Deals"],
+        VIEWS,
         default="Chat",
         key="view",
         label_visibility="collapsed",
@@ -64,6 +77,8 @@ def main() -> None:
         _board()
     elif view == "Deals":
         _deals()
+    elif view == "Gramik live":
+        _live()
     else:
         _chat()
 
@@ -244,7 +259,19 @@ def _chat() -> None:
     speaker = _speaker()
     place = speaker.cluster_name or "district not set: say it in the message"
     st.markdown(f"**{speaker.name or 'Chat'}** · {place}")
+    _thread()
+    # Top level, not inside a tab or container: Streamlit pins it to the bottom.
+    typed = st.chat_input("Message")
+    if typed and typed.strip():
+        _send(typed.strip())
 
+
+@st.fragment(run_every=REFRESH)
+def _thread() -> None:
+    """The messages. Redrawn on a timer, so an alert or a deal notice arrives by itself,
+    the way a WhatsApp message would.
+    """
+    speaker = _speaker()
     history: list[Message] = []
     if speaker.phone:
         with session_scope() as session:
@@ -268,7 +295,9 @@ def _chat() -> None:
                     st.text(message.original_message)
                     st.caption(stamp)
             if message.reply_text:
-                with st.chat_message("assistant", avatar="🌾"):
+                # A bell marks what the bot sent unasked: someone else changed the market.
+                pushed = (message.extracted_data or {}).get("kind") == "alert"
+                with st.chat_message("assistant", avatar="🔔" if pushed else "🌾"):
                     st.text(message.reply_text)
                     st.caption(stamp)
         own = [row for row in history if row.original_message]
@@ -278,11 +307,6 @@ def _chat() -> None:
                 _send("haan")
             if no.button("Nahi", width="stretch"):
                 _send("nahi")
-
-    # Top level, not inside a tab or container: Streamlit pins it to the bottom.
-    typed = st.chat_input("Message")
-    if typed and typed.strip():
-        _send(typed.strip())
 
 
 def _stamp(moment: datetime | None) -> str:
@@ -317,21 +341,31 @@ def _clear_chat() -> None:
 # ---------------------------------------------------------------- rate board
 
 
+@st.fragment(run_every=REFRESH)
 def _board() -> None:
-    cluster = st.selectbox("District", ["All districts", *CLUSTERS])
+    cluster = st.selectbox("District", ["All districts", *CLUSTERS], key="board_district")
     chosen = None if cluster == "All districts" else cluster
     with session_scope() as session:
-        rows = [_board_row(listing) for listing in visible_listings(session, chosen)]
+        changes = live.last_changes(session)
+
+        def changed(listing: Listing) -> str:
+            event = changes.get(listing.id)
+            return "" if event is None else live.short(event)
+
+        rows = [
+            _board_row(listing, changed(listing)) for listing in visible_listings(session, chosen)
+        ]
         # Kept in view so a sold-out vendor does not seem to vanish after a deal.
         rows += [
-            {**_board_row(listing), "Stock": "0 (sold out)", "Flag": ""}
+            {**_board_row(listing, changed(listing)), "Stock": "0 (sold out)", "Flag": ""}
             for listing in sold_out_listings(session, chosen)
         ]
     if not rows:
         st.info("Nothing is listed here right now.")
         return
     st.caption(
-        "Live listings. Stock falls when a deal is confirmed; a vendor who sold everything "
+        "Live listings, NPL products only. This table refreshes by itself: a rate or stock "
+        "changed by any seller shows here within 2 seconds. A vendor who sold everything "
         "stays at the bottom as sold out until they post again. "
         "Flag = the rate is more than 25% away from other sellers in that district (from every "
         "district when it has fewer than two other sellers)."
@@ -339,7 +373,7 @@ def _board() -> None:
     st.dataframe(rows, hide_index=True, width="stretch")
 
 
-def _board_row(listing: Listing) -> dict[str, str]:
+def _board_row(listing: Listing, last_change: str) -> dict[str, str]:
     flag = {"high": "HIGH", "low": "LOW"}.get(listing.price_flag, "")
     return {
         "Product": listing.product.canonical_name,
@@ -348,8 +382,164 @@ def _board_row(listing: Listing) -> dict[str, str]:
         "Rate": f"₹{money(listing.price)}/{listing.price_unit}",
         "₹/kg": money(listing.normalized_price_per_kg),
         "Stock": quantity_text(listing.quantity_available_kg, listing.package_size_kg),
+        "Last change": last_change,
         "Flag": flag,
     }
+
+
+# ---------------------------------------------------------------- Gramik live
+
+# One colour per seller, in this fixed order (checked for colour-blind separation).
+SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+INK = "#1C241C"
+MUTED = "#666666"
+GRID = "#DDD8CB"
+
+
+@st.fragment(run_every=REFRESH)
+def _live() -> None:
+    """Gramik's own screen: every seller's rate and stock, and every change as it happens."""
+    with session_scope() as session:
+        newest = live.latest_event_id(session)
+        seen = st.session_state.get("seen_event")
+        arrived = live.feed(session, limit=3, after_id=seen) if seen is not None else []
+        st.session_state.seen_event = newest
+        figures = live.numbers(session)
+        products = live.products_on_board(session)
+        if st.session_state.get("live_product") not in products:
+            st.session_state.live_product = "DAP" if "DAP" in products else None
+        feed = live.feed(session, limit=40)
+        market = live.overview(session)
+        demand = live.waiting(session)
+
+    st.markdown("### Gramik live")
+    st.caption(
+        "The NPL market as Gramik sees it: every seller's rate and stock, and every change the "
+        "moment it is confirmed. Nothing here needs a click; it refreshes every 2 seconds."
+    )
+    for row in reversed(arrived):
+        st.toast(f"{row['Seller']} · {row['Product']}: {row['Change']}", icon="🔔")
+
+    for column, (label, value) in zip(st.columns(len(figures)), figures.items(), strict=True):
+        column.metric(label, value, border=True)
+
+    left, right = st.columns([5, 3], gap="large")
+    with left:
+        pick_product, pick_district = st.columns(2)
+        product = pick_product.selectbox("Product", products, key="live_product")
+        district = pick_district.selectbox(
+            "District", ["All districts", *CLUSTERS], key="live_district"
+        )
+        chosen = None if district == "All districts" else district
+        if product is None:
+            st.info("Nothing is listed right now.")
+        else:
+            _one_product(product, chosen)
+    with right:
+        st.markdown("**Live feed**")
+        st.caption("Every change, newest first. The bell line is who the bot messaged about it.")
+        with st.container(height=640, border=True):
+            for row in feed:
+                st.markdown(
+                    f"**{row['Seller']}** · {row['Product']} · {row['District']}"
+                    f" &nbsp; :gray[{row['When']}]  \n{row['Change']}"
+                )
+                if row["Alert sent to"]:
+                    st.caption(f"🔔 {row['Alert sent to']}")
+
+    st.markdown("**All products**")
+    st.caption("One row per product per district. Gap = highest rate minus lowest.")
+    st.dataframe(market, hide_index=True, width="stretch")
+
+    st.markdown("**Buyers waiting**")
+    st.caption(
+        "Asked for a product in the last 24 hours and have not bought it. They are messaged "
+        'when it gets cheaper for them or comes into stock. "no seller" is demand nobody serves.'
+    )
+    if demand:
+        st.dataframe(demand, hide_index=True, width="stretch")
+    else:
+        st.caption("Nobody is waiting right now.")
+
+
+def _one_product(product: str, district: str | None) -> None:
+    with session_scope() as session:
+        rows = live.ladder(session, product, district)
+        gap = live.spread(session, product, district)
+        points = live.rate_history(session, product, district)
+        slots = live.seller_slots(session, product)
+    st.markdown(f"**{product}: who sells at what**")
+    if gap is None:
+        st.caption("No seller has stock here.")
+    else:
+        st.caption(
+            f"{gap['sellers']} sellers from {gap['lowest']} to {gap['highest']}: "
+            f"{gap['gap']} apart. Rates flagged HIGH or LOW are not counted in the gap."
+        )
+    if rows:
+        st.dataframe(rows, hide_index=True, width="stretch")
+    if points:
+        st.markdown(f"**{product} rate per seller**")
+        st.caption(
+            "A step is a rate change. Flagged rates are left out so small gaps stay visible."
+        )
+        st.altair_chart(_rate_chart(points, slots), width="stretch")
+
+
+def _rate_chart(points: list[dict], slots: dict[str, int]) -> alt.LayerChart:
+    frame = pd.DataFrame(points)
+    frame["time"] = frame["time"].dt.tz_convert(IST).dt.tz_localize(None)
+    sellers = sorted(frame["seller"].unique(), key=lambda name: slots.get(name, 99))
+    colours = [SERIES[slots.get(name, 0) % len(SERIES)] for name in sellers]
+    ends = frame[~frame["change"]].assign(
+        label=lambda rows: (
+            rows["seller"].str.split().str[0] + " ₹" + rows["rate"].round().astype(int).astype(str)
+        )
+    )
+    colour = alt.Color(
+        "seller:N",
+        scale=alt.Scale(domain=sellers, range=colours),
+        legend=alt.Legend(title=None, orient="top", labelColor=INK, symbolType="stroke"),
+    )
+    base = alt.Chart(frame).encode(
+        x=alt.X(
+            "time:T",
+            title=None,
+            axis=alt.Axis(grid=False, labelColor=MUTED, tickColor=GRID, tickCount=5),
+        ),
+        y=alt.Y(
+            "rate:Q",
+            title="₹ per bag",
+            scale=alt.Scale(zero=False, nice=True, padding=12),
+            axis=alt.Axis(
+                gridColor=GRID, domain=False, ticks=False, labelColor=MUTED, titleColor=MUTED
+            ),
+        ),
+        color=colour,
+    )
+    tips = [
+        alt.Tooltip("seller:N", title="Seller"),
+        alt.Tooltip("rate:Q", title="₹ per bag", format=",.0f"),
+        alt.Tooltip("time:T", title="Since", format="%d %b, %I:%M %p"),
+    ]
+    lines = base.mark_line(interpolate="step-after", strokeWidth=2)
+    changes = (
+        base.transform_filter(alt.datum.change)
+        .mark_point(size=70, filled=True, opacity=1, stroke="#F7F4EC", strokeWidth=2)
+        .encode(tooltip=tips)
+    )
+    # A wide invisible target, so the tooltip does not need a pixel-perfect hover.
+    targets = base.mark_point(size=500, opacity=0).encode(tooltip=tips)
+    labels = (
+        alt.Chart(ends)
+        .mark_text(align="left", dx=8, fontSize=12, color=INK)
+        .encode(x="time:T", y="rate:Q", text="label:N")
+    )
+    return (
+        alt.layer(lines, changes, labels, targets)
+        .properties(height=280, padding={"left": 4, "top": 4, "right": 96, "bottom": 4})
+        .configure_view(stroke=None)
+    )
 
 
 # ---------------------------------------------------------------- deals

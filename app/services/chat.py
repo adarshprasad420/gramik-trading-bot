@@ -13,14 +13,21 @@ from app.core.constants import (
     PRICE_HIGH,
     PRICE_LOW,
 )
-from app.core.errors import CatalogueError, GramikError, InsufficientStockError
-from app.database.models import Cluster, Listing, Message, Order, OrderAllocation, Vendor
+from app.core.errors import (
+    CatalogueError,
+    GramikError,
+    InsufficientStockError,
+    PriceChangedError,
+)
+from app.database.models import Listing, Message, Order, OrderAllocation, Vendor
 from app.intelligence.lexicon import LOCATION_ALIASES, resolve_location, resolve_product
 from app.intelligence.parser import extract_message
 from app.intelligence.reader import read_turn
 from app.intelligence.schemas import ExtractedItem
 from app.intelligence.units import default_bag_kg, price_per_kg, quantity_to_kg
-from app.services.format import inr, money, plain_decimal, quantity_text
+from app.services import alerts
+from app.services.alerts import chat_language as _last_language
+from app.services.format import inr, money, plain_decimal, quantity_text, rate_text
 from app.services.geo import distance_km
 from app.services.inventory import (
     active_listings_for_vendor,
@@ -35,7 +42,7 @@ from app.services.inventory import (
 )
 from app.services.matching import match_product
 from app.services.places import (
-    coordinates,
+    buyer_origin,
     find_district,
     find_districts,
     is_market,
@@ -534,6 +541,8 @@ def _apply_pending(session, speaker, pending: Message, option_index: int | None 
         if draft.get("kind") == "deal":
             orders = draft.get("orders") or [draft]
             chosen = option_index if len(orders) == 1 else None
+            for order in orders:
+                _check_rates(session, order, chosen)  # all of them, before any stock is cut
             replies = []
             order_id = None
             for order in orders:
@@ -544,6 +553,10 @@ def _apply_pending(session, speaker, pending: Message, option_index: int | None 
         else:
             reply, listing_id = _apply_listing(session, speaker, draft)
             order_id = None
+    except PriceChangedError as moved:
+        # The buyer said Haan to a total that is no longer true. Show today's offers instead.
+        _close(pending, "failed", "rejected", "")
+        return _offer_again(session, speaker, draft, str(moved), language)
     except (CatalogueError, InsufficientStockError, GramikError):
         reply = _phrase("changed", language)
         listing_id = None
@@ -578,6 +591,56 @@ def _apply_pending(session, speaker, pending: Message, option_index: int | None 
     return reply
 
 
+def _check_rates(session, order: dict, option_index: int | None) -> None:
+    """Rates move while a buyer reads an offer. A Haan is for the rate that was shown."""
+    legs = order["plan"] if option_index is None else [order["options"][option_index]]
+    language = order.get("language", "hinglish")
+    bag = default_bag_kg(order["product"])
+    for leg in legs:
+        listing = session.get(Listing, leg["listing_id"])
+        shown = Decimal(leg["per_kg"]) if leg.get("per_kg") else None
+        if listing is None or shown is None or listing.normalized_price_per_kg == shown:
+            continue
+        raise PriceChangedError(
+            _phrase("rate_moved", language).format(
+                vendor=leg["vendor"],
+                product=order["product"],
+                old=rate_text(shown, bag),
+                new=rate_text(listing.normalized_price_per_kg, bag),
+            )
+        )
+
+
+def _offer_again(session, speaker, draft: dict, note: str, language: str) -> str:
+    """The same order, matched afresh, with a line saying why the old offer is void."""
+    items = []
+    for order in draft.get("orders") or [draft]:
+        size = (
+            Decimal(order["package_size_kg"])
+            if order.get("package_size_kg")
+            else default_bag_kg(order["product"])
+        )
+        kg = Decimal(order["requested_kg"])
+        in_bags = size is not None and kg % size == 0
+        items.append(
+            {
+                "product": order["product"],
+                "location": order["cluster"],
+                "quantity": format(kg / size if in_bags else kg, "f"),
+                "quantity_unit": "bag" if in_bags else "kg",
+                "package_size_kg": order.get("package_size_kg"),
+            }
+        )
+    _offer_saved_items(session, speaker, "haan", items, language)
+    fresh = session.scalar(
+        select(Message)
+        .where(Message.sender_phone == speaker.phone, Message.original_message != "")
+        .order_by(Message.id.desc())
+    )
+    fresh.reply_text = f"{note}\n\n{fresh.reply_text}"
+    return fresh.reply_text
+
+
 def _apply_listing(session, speaker, draft: dict) -> tuple[str, int | None]:
     language = draft.get("language", "hinglish")
     intent = draft["intent"]
@@ -585,6 +648,8 @@ def _apply_listing(session, speaker, draft: dict) -> tuple[str, int | None]:
     listing_id = None
     for item in draft["items"]:
         current = session.scalar(select(Vendor).where(Vendor.phone == speaker.phone))
+        product = get_product(session, item["product"])
+        market = alerts.snapshot(session, product.id)  # who stood where before this change
         if intent == "remove_listing":
             # A removal never creates or moves a vendor: "hardoi ka dap hata do" from a
             # Raebareli vendor must not move their other stock to Hardoi.
@@ -594,13 +659,13 @@ def _apply_listing(session, speaker, draft: dict) -> tuple[str, int | None]:
             else:
                 listing_id = listing_id or listing.id
                 lines.append(_phrase("removed", language).format(product=item["product"]))
+                alerts.fan_out(session, market)
             continue
         # A new listing sets the vendor's district; an update keeps the one they have.
         place = item["location"]
         if intent == "update_listing" and current is not None and current.cluster is not None:
             place = current.cluster.name
         vendor = ensure_vendor(session, name=speaker.name, phone=speaker.phone, cluster_name=place)
-        product = get_product(session, item["product"])
         existing = find_listing(session, vendor.id, product.id)
         if existing is not None and existing.status != LISTING_ACTIVE:
             existing = None
@@ -618,6 +683,7 @@ def _apply_listing(session, speaker, draft: dict) -> tuple[str, int | None]:
             keep_quantity=keep_quantity,
         )
         listing_id = listing_id or listing.id
+        alerts.fan_out(session, market)  # rival sellers and waiting buyers hear of it now
         verb = "updated" if intent == "update_listing" else "listed"
         lines.append(_phrase(verb, language).format(summary=_listing_echo([item])))
     return "\n".join(lines), listing_id
@@ -790,6 +856,15 @@ def _offer_saved_items(
         except CatalogueError as exc:
             blocks.append(_phrase("unknown_product", language).format(product=exc))
             continue
+        # Told if it gets cheaper or comes back in stock; Gramik sees the demand waiting.
+        alerts.remember_interest(
+            session,
+            phone=speaker.phone,
+            name=speaker.name,
+            product=get_product(session, deal["product"]),
+            district=deal["cluster"],
+            quantity_kg=Decimal(deal["requested_kg"]),
+        )
         if not deal["options"]:
             blocks.append(_none_line(session, item["product"], language))
             continue
@@ -881,7 +956,7 @@ def _buy_need_question(draft: dict) -> str:
 
 def _deal_from_item(session, item: dict, buyer_phone: str | None = None) -> dict:
     product = get_product(session, item["product"])
-    cluster = _buyer_origin(session, item["location"])
+    cluster = buyer_origin(session, item["location"])
     package = Decimal(item["package_size_kg"]) if item.get("package_size_kg") else None
     unit = item.get("quantity_unit") or _default_unit(product.canonical_name)
     requested = quantity_to_kg(Decimal(item["quantity"]), unit, package, product.canonical_name)
@@ -986,6 +1061,7 @@ def _apply_deal(session, speaker, draft: dict, option_index: int | None) -> tupl
                 "per_kg": offer.get("per_kg"),
             }
         ]
+    market = alerts.snapshot(session, draft["product_id"])
     order = confirm_purchase(
         session,
         buyer_name=speaker.name,
@@ -1000,6 +1076,8 @@ def _apply_deal(session, speaker, draft: dict, option_index: int | None) -> tupl
     reply = _phrase("deal_ok", language).format(product=draft["product"], parts=", ".join(parts))
     for leg in legs:
         _notify_vendor(session, speaker, draft["product"], leg, order.id)
+    alerts.forget_interest(session, speaker.phone, draft["product_id"])
+    alerts.fan_out(session, market)  # a seller who sold out moves everyone below him up
     covered = sum((Decimal(leg["quantity_kg"]) for leg in legs), Decimal("0"))
     if covered < Decimal(draft["requested_kg"]):
         reply = f"{reply}\n{_phrase('partial', language)}"
@@ -1028,10 +1106,19 @@ def _price_check(session, speaker, text, parsed) -> str:
         cluster_name = parsed.location or speaker.cluster_name or None
         try:
             product = get_product(session, item.product)
-            cluster = _buyer_origin(session, cluster_name) if cluster_name else None
+            cluster = buyer_origin(session, cluster_name) if cluster_name else None
         except CatalogueError:
             blocks.append(_phrase("unknown_product", language).format(product=item.product))
             continue
+        if cluster is not None:
+            # Asking the rate is interest too: tell them when it drops.
+            alerts.remember_interest(
+                session,
+                phone=speaker.phone,
+                name=speaker.name,
+                product=product,
+                district=cluster.name,
+            )
         rows = [
             listing
             for listing in visible_listings(session, cluster_name)
@@ -1187,23 +1274,6 @@ def _notify_vendor(session, buyer: Speaker, product: str, leg: dict, order_id: i
         )
     )
     session.flush()
-
-
-def _last_language(session, phone: str) -> str:
-    """The language most of the last 5 messages were in. A tie goes to Hinglish, then Hindi:
-    the users are UP retailers. One English question in a Hinglish chat does not turn the
-    next "buy" into English.
-    """
-    recent = session.scalars(
-        select(Message.language)
-        .where(Message.sender_phone == phone, Message.original_message != "")
-        .order_by(Message.id.desc())
-        .limit(5)
-    ).all()
-    if not recent:
-        return "hinglish"
-    order = ["english", "hindi", "hinglish"]  # later wins a tie
-    return max(recent, key=lambda language: (recent.count(language), order.index(language)))
 
 
 def _resolved_numbers(item: dict, existing):
@@ -1859,7 +1929,7 @@ def _catalogue(session, speaker: Speaker, text: str, category: str, language: st
         lines = _catalogue_lines(local, None)
     elif rows:
         head = _phrase("catalogue_near", language)
-        lines = _catalogue_lines(rows, _buyer_origin(session, place))
+        lines = _catalogue_lines(rows, buyer_origin(session, place))
     else:
         head = _phrase("catalogue_empty", language)
         lines = []
@@ -2140,28 +2210,6 @@ def _far_district(text: str) -> tuple[str, str, int] | None:
         market, km = nearest_market(district)
         return district, market, km
     return None
-
-
-def _buyer_origin(session, name: str) -> Cluster:
-    """Where a buyer's freight is counted from: a market, or any UP district.
-
-    A district without a market is a plain object with its coordinates, never saved:
-    matching only needs a name and a position.
-    """
-    market = resolve_location(name)
-    if market is not None:
-        return get_cluster(session, market)
-    district = find_district(name)
-    if district is None:
-        raise CatalogueError(name)
-    lat, lon = coordinates(district)
-    return Cluster(
-        name=district,
-        district=district,
-        state="Uttar Pradesh",
-        latitude=Decimal(str(lat)),
-        longitude=Decimal(str(lon)),
-    )
 
 
 def _settle_place(speaker: Speaker, text: str, parsed) -> None:
@@ -2608,6 +2656,11 @@ PHRASES = {
         "english": "Stock changed. Ask again.",
         "hindi": "स्टॉक बदल गया. दोबारा पूछो.",
         "hinglish": "Stock badal gaya. Dobara poochho.",
+    },
+    "rate_moved": {
+        "english": "{vendor} changed the {product} rate: {old} → {new}. Here is the offer now.",
+        "hindi": "{vendor} ने {product} का रेट बदला: {old} → {new}. अब का ऑफर यह है.",
+        "hinglish": "{vendor} ne {product} ka rate badla: {old} → {new}. Ab ka offer yeh hai.",
     },
     "replaces": {
         "english": "You already list {product} ({before}). Haan replaces it.",

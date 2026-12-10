@@ -7,10 +7,17 @@ headquarters, rounded to about 1 km.
 """
 
 import re
+from decimal import Decimal
 from functools import cache
 
+from sqlalchemy.orm import Session
+
+from app.core.errors import CatalogueError
+from app.database.models import Cluster
 from app.database.seed import CLUSTERS
+from app.intelligence.lexicon import resolve_location
 from app.services.geo import haversine_km
+from app.services.inventory import get_cluster
 
 # (canonical name, latitude, longitude, other spellings)
 _DISTRICTS: tuple[tuple[str, float, float, tuple[str, ...]], ...] = (
@@ -157,3 +164,25 @@ def nearest_market(district: str) -> tuple[str, int]:
         key=lambda row: haversine_km(lat, lon, float(row[1]), float(row[2])),
     )
     return best[0], round(haversine_km(lat, lon, float(best[1]), float(best[2])))
+
+
+def buyer_origin(session: Session, name: str) -> Cluster:
+    """Where a buyer's freight is counted from: a market, or any UP district.
+
+    A district without a market is a plain object with its coordinates, never saved:
+    matching only needs a name and a position.
+    """
+    market = resolve_location(name)
+    if market is not None:
+        return get_cluster(session, market)
+    district = find_district(name)
+    if district is None:
+        raise CatalogueError(name)
+    lat, lon = coordinates(district)
+    return Cluster(
+        name=district,
+        district=district,
+        state="Uttar Pradesh",
+        latitude=Decimal(str(lat)),
+        longitude=Decimal(str(lon)),
+    )

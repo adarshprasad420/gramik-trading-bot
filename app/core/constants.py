@@ -25,6 +25,14 @@ INTENTS = (
     "unknown",
 )
 
+# What happened to a listing. Every change is one row in listing_events.
+EVENT_LISTED = "listed"  # new on the board, or back after being removed or expired
+EVENT_UPDATED = "updated"  # the seller changed the rate, the stock, or both
+EVENT_SOLD = "sold"  # a confirmed deal cut the stock
+EVENT_REMOVED = "removed"
+EVENT_EXPIRED = "expired"
+EVENT_KINDS = (EVENT_LISTED, EVENT_UPDATED, EVENT_SOLD, EVENT_REMOVED, EVENT_EXPIRED)
+
 LISTING_ACTIVE = "active"
 LISTING_REMOVED = "removed"
 LISTING_EXPIRED = "expired"
